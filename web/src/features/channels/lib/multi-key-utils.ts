@@ -55,6 +55,8 @@ export function getMultiKeyConfirmMessage(
       return MULTI_KEY_CONFIRM_MESSAGES.DISABLE_ALL
     case 'delete-disabled':
       return MULTI_KEY_CONFIRM_MESSAGES.DELETE_DISABLED
+    case 'resume-all':
+      return MULTI_KEY_CONFIRM_MESSAGES.RESUME_ALL
     default:
       return ''
   }
@@ -70,6 +72,7 @@ export function isDestructiveAction(
   return (
     action.type === 'delete' ||
     action.type === 'delete-disabled' ||
-    action.type === 'disable-all'
+    action.type === 'disable-all' ||
+    action.type === 'resume-all'
   )
 }

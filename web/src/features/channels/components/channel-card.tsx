@@ -28,6 +28,7 @@ import { isTagAggregateRow, parseGroupsList } from '../lib'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
+import { KeyQuotaSummaryBar } from './key-quota/key-quota-summary'
 
 const SENSITIVE_MASK = '••••'
 
@@ -155,6 +156,15 @@ function ChannelCardComponent({
             </dl>
           </div>
         </StatusBadgeTypeContext.Provider>
+
+        {!isTagRow && (
+          <KeyQuotaSummaryBar
+            channel={row.original}
+            masked={!sensitiveVisible}
+            showSymbol={false}
+            className='text-sm'
+          />
+        )}
 
         {/* Groups retain their compact, full-width footer. */}
         <div className='min-w-0'>

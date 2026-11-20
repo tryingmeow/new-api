@@ -34,6 +34,7 @@ import {
   channelSchema,
   type Channel,
   type ChannelKeyRow,
+  type KeyQuotaConfig,
   type KeyStatus,
 } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
@@ -89,7 +90,10 @@ function keyStatusResponse(keys: KeyStatus[]) {
 }
 
 /** Answers GET /api/channel/:id/keys, which the dialog loads beside the key status. */
-function mockChannelKeys(keys: ChannelKeyRow[] = [], quota = null) {
+function mockChannelKeys(
+  keys: ChannelKeyRow[] = [],
+  quota: KeyQuotaConfig | null = null
+) {
   return vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
     if (url.endsWith('/keys')) {
       return {
@@ -284,47 +288,47 @@ test('a plugin channel shows each key its own balance', async () => {
   )
 })
 
-test('a quota-paused key shows its name, own cap and a resume action that warns about charges', async () => {
-  vi.spyOn(api, 'post').mockResolvedValue({
+const cappedQuota: KeyQuotaConfig = {
+  enabled: true,
+  monthly_quota: 5_000_000,
+  reset_day: 5,
+  reset_hour: 0,
+  stop_percent: 90,
+  warn_percent: 80,
+}
+
+const coolingKey: ChannelKeyRow = {
+  index: 0,
+  fingerprint: 'abcd1234abcd1234',
+  preview: 'sk-ant-…f3c9',
+  name: 'Card 1234',
+  status: 4,
+  quota_mode: 'custom',
+  custom_quota: 5_000_000,
+  effective_quota: cappedQuota,
+  used_quota: 4_600_000,
+  request_count: 12,
+  next_reset_at: new Date(2026, 11, 5).getTime() / 1000,
+  percent: 92,
+}
+
+/** One key cooling at its stop line on a channel with the quota cap on. */
+function mockCoolingChannel() {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
       data: {
-        keys: [{ index: 0, status: 4 }],
-        total: 1,
-        page: 1,
-        page_size: 10,
-        total_pages: 1,
-        enabled_count: 0,
-        manual_disabled_count: 0,
+        ...keyStatusResponse([{ index: 0, status: 4 }]).data.data,
         auto_disabled_count: 0,
+        quota_paused_count: 1,
       },
     },
   })
-  const quota = {
-    enabled: true,
-    monthly_quota: 5_000_000,
-    reset_day: 5,
-    reset_hour: 0,
-    stop_percent: 90,
-    warn_percent: 80,
-  }
-  mockChannelKeys([
-    {
-      index: 0,
-      fingerprint: 'abcd1234abcd1234',
-      preview: 'sk-ant-…f3c9',
-      name: 'Card 1234',
-      status: 4,
-      quota_mode: 'custom',
-      effective_quota: quota,
-      used_quota: 4_600_000,
-      request_count: 12,
-      next_reset_at: new Date(2026, 11, 5).getTime() / 1000,
-      percent: 92,
-    },
-  ])
-  const user = userEvent.setup()
+  mockChannelKeys([coolingKey], cappedQuota)
+  return post
+}
 
+function renderManageDialog() {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChannelsProvider>
@@ -332,18 +336,85 @@ test('a quota-paused key shows its name, own cap and a resume action that warns 
       </ChannelsProvider>
     </QueryClientProvider>
   )
+}
+
+test('a cooling key shows its name, when it resumes and its usage this period', async () => {
+  mockCoolingChannel()
+
+  renderManageDialog()
 
   const row = await screen.findByRole('row', { name: /Card 1234/ })
-  expect(within(row).getByText('Own quota')).toBeInTheDocument()
   expect(within(row).getByText('sk-ant-…f3c9')).toBeInTheDocument()
-  expect(within(row).getByText('2026-12-05 00:00')).toBeInTheDocument()
+  expect(within(row).getByText('Cooling down')).toBeInTheDocument()
+  // The suite's i18next escapes interpolated values; the app does not.
+  expect(within(row).getByText(/^Resumes 12\S+5$/)).toBeInTheDocument()
+  const usageColumn = screen
+    .getAllByRole('columnheader')
+    .findIndex((header) => header.textContent === 'This period')
+  expect(usageColumn).toBeGreaterThan(-1)
+  expect(within(row).getAllByRole('cell')[usageColumn]).toHaveTextContent(
+    /\$9\.2 \/ \$10\s*92%/
+  )
   expect(
     within(row).queryByRole('button', { name: 'Enable' })
   ).not.toBeInTheDocument()
+})
 
+test('Resume now on a cooling key asks first and warns it may cool down again', async () => {
+  const post = mockCoolingChannel()
+  const user = userEvent.setup()
+
+  renderManageDialog()
+
+  const row = await screen.findByRole('row', { name: /Card 1234/ })
   await user.click(within(row).getByRole('button', { name: 'Open menu' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Resume now' }))
 
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Resume now?',
+  })
+  expect(confirm).toHaveTextContent(/cools down again on its next request/)
+  expect(post).not.toHaveBeenCalledWith(
+    expect.stringContaining('/resume'),
+    expect.anything(),
+    expect.anything()
+  )
+})
+
+test('Resume all cooling asks first, then resumes every cooling key of the channel', async () => {
+  const post = mockCoolingChannel()
+  const user = userEvent.setup()
+
+  renderManageDialog()
+
+  await user.click(
+    await screen.findByRole('button', { name: 'Resume all cooling' })
+  )
   const confirm = await screen.findByRole('alertdialog')
-  expect(confirm).toHaveTextContent(/charge your card/)
+  expect(confirm).toHaveTextContent(/Every cooling key works again/)
+  await user.click(within(confirm).getByRole('button', { name: 'Continue' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/7/keys/resume_all',
+      {},
+      expect.anything()
+    )
+  )
+})
+
+test('a channel without the quota cap has no usage column and no resume-all button', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue(
+    keyStatusResponse([{ index: 0, status: 1 }])
+  )
+
+  renderManageDialog()
+
+  await screen.findByRole('row', { name: /^#1\s/ })
+  expect(
+    screen.queryByRole('columnheader', { name: 'This period' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Resume all cooling' })
+  ).not.toBeInTheDocument()
 })

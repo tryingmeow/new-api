@@ -110,7 +110,7 @@ func TestRecordChannelKeyUsageWarnsAndPausesSingleKey(t *testing.T) {
 	RecordChannelKeyUsage(channel.Id, channel.Key, 50, 1)
 	stored = storedQuotaChannel(t, channel.Id)
 	assert.Equal(t, common.ChannelStatusQuotaPaused, stored.Status)
-	assert.Contains(t, stored.GetOtherInfo()["status_reason"], "额度暂停")
+	assert.Equal(t, keyQuotaReasonStopLine, stored.GetOtherInfo()["status_reason"])
 	usage, err = model.GetChannelKeyUsage(channel.Id, fingerprint, periodStart)
 	require.NoError(t, err)
 	assert.EqualValues(t, 900, usage.UsedQuota)
@@ -205,9 +205,8 @@ func TestResumeLeavesManuallyDisabledChannel(t *testing.T) {
 func TestKeyMetaFollowsFingerprintAcrossKeyEdits(t *testing.T) {
 	setupKeyQuotaTest(t)
 	channel := createKeyQuotaChannel(t, "sk-meta-key-aaaa\nsk-meta-key-bbbb\nsk-meta-key-cccc", true)
-	custom := &kitdto.KeyQuotaConfig{Enabled: true, MonthlyQuota: 5000, ResetDay: 10}
 	require.NoError(t, model.SaveChannelKeyMeta(channel.Id, model.KeyFingerprint("sk-meta-key-bbbb"), model.KeyMeta{Name: "B", QuotaMode: model.KeyQuotaModeInherit}))
-	require.NoError(t, model.SaveChannelKeyMeta(channel.Id, model.KeyFingerprint("sk-meta-key-cccc"), model.KeyMeta{Name: "C", QuotaMode: model.KeyQuotaModeCustom, Quota: custom}))
+	require.NoError(t, model.SaveChannelKeyMeta(channel.Id, model.KeyFingerprint("sk-meta-key-cccc"), model.KeyMeta{Name: "C", QuotaMode: model.KeyQuotaModeCustom, MonthlyQuota: 5000}))
 
 	// Delete key b and move key c first.
 	_, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
@@ -224,6 +223,7 @@ func TestKeyMetaFollowsFingerprintAcrossKeyEdits(t *testing.T) {
 	assert.Equal(t, model.KeyQuotaModeCustom, rows[0].QuotaMode)
 	require.NotNil(t, rows[0].EffectiveQuota)
 	assert.EqualValues(t, 5000, rows[0].EffectiveQuota.MonthlyQuota)
+	assert.Equal(t, rows[1].PeriodStart, rows[0].PeriodStart, "a custom key keeps the channel period")
 	assert.Equal(t, "sk-met…cccc", rows[0].Preview)
 	assert.Equal(t, "", rows[1].Name)
 	assert.Equal(t, model.KeyQuotaModeInherit, rows[1].QuotaMode)
@@ -234,7 +234,40 @@ func TestKeyMetaFollowsFingerprintAcrossKeyEdits(t *testing.T) {
 	summary := BuildKeyQuotaSummary(rows)
 	assert.True(t, summary.Enabled)
 	assert.Equal(t, 2, summary.TotalKeys)
+	assert.Equal(t, 2, summary.AvailableKeys)
 	assert.EqualValues(t, 6000, summary.LimitQuota)
 
 	assert.ErrorIs(t, model.SaveChannelKeyMeta(channel.Id, model.KeyFingerprint("sk-meta-key-bbbb"), model.KeyMeta{Name: "gone"}), model.ErrChannelKeyNotFound)
+}
+
+func TestKeyQuotaSummaryCountsUsableKeysOfAnEnabledQuota(t *testing.T) {
+	setupKeyQuotaTest(t)
+	channel := createKeyQuotaChannel(t, "sk-usable-key-aaaa\nsk-usable-key-bbbb\nsk-usable-key-cccc", true)
+	require.NoError(t, model.SaveChannelKeyMeta(channel.Id, model.KeyFingerprint("sk-usable-key-cccc"), model.KeyMeta{QuotaMode: model.KeyQuotaModeCustom, MonthlyQuota: 5000}))
+	RecordChannelKeyUsage(channel.Id, "sk-usable-key-aaaa", 950, 1)
+	RecordChannelKeyUsage(channel.Id, "sk-usable-key-bbbb", 300, 1)
+	_, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+		stored.ChannelInfo.MultiKeyStatusList[1] = common.ChannelStatusManuallyDisabled
+		return nil
+	})
+	require.NoError(t, err)
+
+	usages, err := model.GetChannelKeyUsages([]int{channel.Id})
+	require.NoError(t, err)
+	summary := BuildKeyQuotaSummary(BuildChannelKeyRows(storedQuotaChannel(t, channel.Id), usages[channel.Id], time.Now()))
+	assert.Equal(t, 1, summary.AvailableKeys)
+	assert.Equal(t, 1, summary.PausedKeys)
+	assert.EqualValues(t, 950, summary.UsedQuota, "the disabled key's usage is left out")
+	assert.EqualValues(t, 6000, summary.LimitQuota, "the disabled key adds no capacity")
+
+	// Turning the channel quota off leaves no key capped, custom ones included,
+	// while a custom amount stays visible so editing the key keeps it.
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("settings", `{"key_quota":{"enabled":false,"monthly_quota":1000}}`).Error)
+	rows := BuildChannelKeyRows(storedQuotaChannel(t, channel.Id), nil, time.Now())
+	for _, row := range rows {
+		assert.Nil(t, row.EffectiveQuota, row.Preview)
+		assert.Equal(t, model.KeyQuotaModeNone, row.QuotaMode)
+	}
+	assert.EqualValues(t, 5000, rows[2].CustomQuota)
+	assert.Zero(t, rows[0].CustomQuota)
 }

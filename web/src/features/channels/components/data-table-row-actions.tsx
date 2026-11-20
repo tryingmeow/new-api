@@ -64,8 +64,7 @@ import { createServerError, getServerMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { resumeChannelPausedKeys } from '../api'
-import { CHANNEL_STATUS } from '../constants'
-
+import { CHANNEL_STATUS, MULTI_KEY_CONFIRM_MESSAGES } from '../constants'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -390,10 +389,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuItem>
           )}
 
-          {/* Key usage and name (single-key channels; multi-key ones use Manage Keys) */}
-          {!isMultiKey && (
+          {/* Quota usage of a single-key channel; multi-key ones use Manage Keys */}
+          {!isMultiKey && channel.key_quota_summary?.enabled && (
             <DropdownMenuItem onClick={handleKeyUsage}>
-              {t('Key usage')}
+              {t('Usage')}
               <DropdownMenuShortcut>
                 <ChartColumn size={16} />
               </DropdownMenuShortcut>
@@ -440,16 +439,12 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       <ConfirmDialog
         open={resumeConfirmOpen}
         onOpenChange={setResumeConfirmOpen}
-        title={
-          isMultiKey ? t('Resume paused keys now?') : t('Resume this key now?')
-        }
+        title={t('Resume now?')}
         desc={
           isMultiKey
-            ? t(
-                'All quota-paused keys of this channel start working again before the refresh day. A key still over its stop line pauses again on its next request. Going on may make the upstream charge your card.'
-              )
+            ? t(MULTI_KEY_CONFIRM_MESSAGES.RESUME_ALL)
             : t(
-                'The key starts working again before the refresh day. If it is still over the stop line it pauses again on its next request. Going on may make the upstream charge your card.'
+                'The key works again before the refresh. If it is still over the stop line, it cools down again on its next request.'
               )
         }
         confirmText={t('Resume now')}

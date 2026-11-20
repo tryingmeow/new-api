@@ -16,11 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
-
+import { dotColorMap } from '@/components/status-badge'
 import { Progress } from '@/components/ui/progress'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 
 import {
@@ -28,69 +25,54 @@ import {
   KEY_QUOTA_LEVEL_INDICATOR_CLASS,
 } from '../../lib/key-quota'
 
-type KeyQuotaUsageProps = {
-  usedQuota: number
-  /** Quota units; 0 or less means no cap. */
-  limitQuota: number
-  percent?: number | null
+type KeyQuotaMeterProps = {
+  /** The line above the bar, such as "This month $8.40 / $10". */
+  children: React.ReactNode
+  percent: number
   warnPercent: number
   stopPercent: number
-  /** Hide the amounts (sensitive values hidden in the list). */
-  masked?: boolean
+  ariaLabel: string
   className?: string
 }
 
-function usagePercent(props: KeyQuotaUsageProps): number | null {
-  if (props.percent != null && Number.isFinite(props.percent)) {
-    return props.percent
-  }
-  if (props.limitQuota > 0) return (props.usedQuota / props.limitQuota) * 100
-  return null
-}
-
-/** "This month $8.40 / $10" with a bar coloured by the warn and stop lines. */
-export function KeyQuotaUsage(props: KeyQuotaUsageProps) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const format = (quota: number) =>
-    props.masked
-      ? '••••'
-      : formatQuotaWithCurrency(quota, {
-          digitsLarge: 2,
-          digitsSmall: 2,
-          abbreviate: false,
-          locale,
-        })
-  const percent = usagePercent(props)
-  const used = format(props.usedQuota)
-
-  if (percent === null) {
-    return (
-      <div className={cn('text-xs', props.className)}>
-        {t('This month {{used}}', { used })}
-      </div>
-    )
-  }
-
-  const level = getKeyQuotaLevel(percent, props.warnPercent, props.stopPercent)
-  const label = t('This month {{used}} / {{limit}}', {
-    used,
-    limit: format(props.limitQuota),
-  })
-
+/** Usage text with its percent, over a bar colored by the warn and stop lines. */
+export function KeyQuotaMeter(props: KeyQuotaMeterProps) {
+  const level = getKeyQuotaLevel(
+    props.percent,
+    props.warnPercent,
+    props.stopPercent
+  )
   return (
-    <div className={cn('min-w-32 space-y-1', props.className)}>
-      <div className='flex items-baseline justify-between gap-2 text-xs'>
-        <span className='whitespace-nowrap'>{label}</span>
-        <span className='text-muted-foreground tabular-nums'>
-          {Math.round(percent)}%
+    <div className={cn('min-w-0 space-y-1', props.className)}>
+      <div className='flex items-baseline justify-between gap-3'>
+        <span className='min-w-0 truncate tabular-nums'>{props.children}</span>
+        <span className='text-muted-foreground shrink-0 tabular-nums'>
+          {Math.round(props.percent)}%
         </span>
       </div>
       <Progress
-        value={Math.min(100, Math.max(0, percent))}
-        aria-label={label}
+        value={Math.min(100, Math.max(0, props.percent))}
+        aria-label={props.ariaLabel}
         className={cn('gap-0', KEY_QUOTA_LEVEL_INDICATOR_CLASS[level])}
       />
     </div>
+  )
+}
+
+export type QuotaDotTone = 'success' | 'danger' | 'neutral'
+
+/** A status dot in the theme's status colors. */
+export function QuotaDot(props: { tone: QuotaDotTone; className?: string }) {
+  return (
+    <span
+      aria-hidden='true'
+      className={cn(
+        'inline-block size-2 shrink-0 rounded-full',
+        props.tone === 'neutral'
+          ? 'bg-muted-foreground/40'
+          : dotColorMap[props.tone],
+        props.className
+      )}
+    />
   )
 }

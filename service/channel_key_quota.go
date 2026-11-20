@@ -33,12 +33,14 @@ type ChannelKeyRow struct {
 	DisabledReason string                 `json:"disabled_reason"`
 	QuotaMode      string                 `json:"quota_mode"`
 	EffectiveQuota *kitdto.KeyQuotaConfig `json:"effective_quota"`
-	UsedQuota      int64                  `json:"used_quota"`
-	RequestCount   int64                  `json:"request_count"`
-	PeriodStart    int64                  `json:"period_start"`
-	NextResetAt    int64                  `json:"next_reset_at"`
-	PausedAt       int64                  `json:"paused_at"`
-	Percent        *float64               `json:"percent"`
+	// CustomQuota is the key's own amount, kept while the channel cap is off.
+	CustomQuota  int64    `json:"custom_quota"`
+	UsedQuota    int64    `json:"used_quota"`
+	RequestCount int64    `json:"request_count"`
+	PeriodStart  int64    `json:"period_start"`
+	NextResetAt  int64    `json:"next_reset_at"`
+	PausedAt     int64    `json:"paused_at"`
+	Percent      *float64 `json:"percent"`
 }
 
 func keyQuotaPercent(cfg kitdto.KeyQuotaConfig, used int64) float64 {
@@ -65,14 +67,18 @@ func BuildChannelKeyRows(channel *model.Channel, rows []model.ChannelKeyUsage, n
 	for i, key := range keys {
 		fingerprint := model.KeyFingerprint(key)
 		mode, cfg := channel.EffectiveKeyQuota(fingerprint)
+		meta := channel.ChannelInfo.KeyMeta[fingerprint]
 		row := ChannelKeyRow{
 			Index:          i,
 			Fingerprint:    fingerprint,
 			Preview:        model.KeyPreview(key),
-			Name:           channel.ChannelInfo.KeyMeta[fingerprint].Name,
+			Name:           meta.Name,
 			Status:         channel.KeyQuotaStatus(i),
 			QuotaMode:      mode,
 			EffectiveQuota: cfg,
+		}
+		if meta.QuotaMode == model.KeyQuotaModeCustom {
+			row.CustomQuota = meta.MonthlyQuota
 		}
 		if channel.ChannelInfo.IsMultiKey {
 			row.DisabledReason = channel.ChannelInfo.MultiKeyDisabledReason[i]
@@ -96,12 +102,18 @@ func BuildChannelKeyRows(channel *model.Channel, rows []model.ChannelKeyUsage, n
 }
 
 // BuildKeyQuotaSummary aggregates the key rows of a channel for the channel
-// list.
+// list. Usage and limit add up the usable keys only, so disabled keys neither
+// use nor add capacity.
 func BuildKeyQuotaSummary(keyRows []ChannelKeyRow) *model.KeyQuotaSummary {
 	summary := &model.KeyQuotaSummary{}
 	for _, row := range keyRows {
-		if row.Status == common.ChannelStatusQuotaPaused {
+		switch row.Status {
+		case common.ChannelStatusEnabled:
+			summary.AvailableKeys++
+		case common.ChannelStatusQuotaPaused:
 			summary.PausedKeys++
+		default:
+			continue
 		}
 		if row.EffectiveQuota == nil {
 			continue
@@ -110,12 +122,7 @@ func BuildKeyQuotaSummary(keyRows []ChannelKeyRow) *model.KeyQuotaSummary {
 		summary.TotalKeys++
 		summary.UsedQuota += row.UsedQuota
 		summary.LimitQuota += row.EffectiveQuota.MonthlyQuota
-		if summary.WarnPercent == 0 || row.EffectiveQuota.WarnPercent < summary.WarnPercent {
-			summary.WarnPercent = row.EffectiveQuota.WarnPercent
-		}
-		if summary.StopPercent == 0 || row.EffectiveQuota.StopPercent < summary.StopPercent {
-			summary.StopPercent = row.EffectiveQuota.StopPercent
-		}
+		summary.WarnPercent, summary.StopPercent = row.EffectiveQuota.WarnPercent, row.EffectiveQuota.StopPercent
 		if summary.NextResetAt == 0 || row.NextResetAt < summary.NextResetAt {
 			summary.NextResetAt = row.NextResetAt
 		}
@@ -144,8 +151,14 @@ func notifyKeyQuota(channel *model.Channel, key string, event string, subject st
 	})
 }
 
-func keyQuotaPauseReason(cfg kitdto.KeyQuotaConfig, used int64) string {
-	return fmt.Sprintf("额度暂停: 本月已用 %s / 上限 %s", logger.FormatQuota(int(min(used, int64(common.MaxQuota)))), logger.FormatQuota(int(min(cfg.MonthlyQuota, int64(common.MaxQuota)))))
+// Pause reasons are stored on the key and translated by the web console.
+const (
+	keyQuotaReasonStopLine     = "Usage reached the stop line"
+	keyQuotaReasonRecordFailed = "Usage could not be recorded"
+)
+
+func formatKeyQuota(quota int64) string {
+	return logger.FormatQuota(int(min(quota, int64(common.MaxQuota))))
 }
 
 // RecordChannelKeyUsage adds a settled quota (negative for a refund) and
@@ -169,11 +182,10 @@ func RecordChannelKeyUsage(channelID int, key string, quota int, requests int) {
 	usage, err := model.IncrChannelKeyUsage(channelID, fingerprint, periodStart, int64(quota), int64(requests))
 	if err != nil {
 		common.SysError(common.LogText("failed to record channel key usage, pausing the key: channel_id=%d, key=%s, error=%v", channelID, fingerprint, err))
-		reason := "额度暂停: 用量记录失败"
-		if changed, pauseErr := model.SetChannelKeyQuotaPaused(channelID, fingerprint, true, reason); pauseErr != nil {
+		if changed, pauseErr := model.SetChannelKeyQuotaPaused(channelID, fingerprint, true, keyQuotaReasonRecordFailed); pauseErr != nil {
 			common.SysError(common.LogText("failed to pause channel key: channel_id=%d, key=%s, error=%v", channelID, fingerprint, pauseErr))
 		} else if changed {
-			notifyKeyQuota(channel, key, "paused", i18n.MsgChannelKeyQuotaPausedSubject, i18n.MsgChannelKeyQuotaPausedContent, map[string]any{"Reason": reason})
+			notifyKeyQuota(channel, key, "paused", i18n.MsgChannelKeyQuotaPausedSubject, i18n.MsgChannelKeyQuotaRecordFailedContent, map[string]any{})
 		}
 		return
 	}
@@ -187,8 +199,8 @@ func checkChannelKeyQuota(channel *model.Channel, key string, cfg kitdto.KeyQuot
 	if model.KeyQuotaWarnReached(cfg, usage.UsedQuota) && usage.WarnedAt == 0 {
 		if marked, err := model.MarkChannelKeyUsage(channel.Id, fingerprint, usage.PeriodStart, "warned_at"); err == nil && marked {
 			notifyKeyQuota(channel, key, "warn", i18n.MsgChannelKeyQuotaWarnSubject, i18n.MsgChannelKeyQuotaWarnContent, map[string]any{
-				"Used":    logger.FormatQuota(int(min(usage.UsedQuota, int64(common.MaxQuota)))),
-				"Limit":   logger.FormatQuota(int(min(cfg.MonthlyQuota, int64(common.MaxQuota)))),
+				"Used":    formatKeyQuota(usage.UsedQuota),
+				"Limit":   formatKeyQuota(cfg.MonthlyQuota),
 				"Percent": fmt.Sprintf("%.1f", keyQuotaPercent(cfg, usage.UsedQuota)),
 			})
 		}
@@ -196,8 +208,7 @@ func checkChannelKeyQuota(channel *model.Channel, key string, cfg kitdto.KeyQuot
 	if !model.KeyQuotaStopReached(cfg, usage.UsedQuota) {
 		return
 	}
-	reason := keyQuotaPauseReason(cfg, usage.UsedQuota)
-	changed, err := model.SetChannelKeyQuotaPaused(channel.Id, fingerprint, true, reason)
+	changed, err := model.SetChannelKeyQuotaPaused(channel.Id, fingerprint, true, keyQuotaReasonStopLine)
 	if err != nil {
 		common.SysError(common.LogText("failed to pause channel key: channel_id=%d, key=%s, error=%v", channel.Id, fingerprint, err))
 		return
@@ -207,7 +218,10 @@ func checkChannelKeyQuota(channel *model.Channel, key string, cfg kitdto.KeyQuot
 	}
 	common.SysLog(common.LogText("channel key paused by its quota: channel_id=%d, key=%s", channel.Id, fingerprint))
 	if marked, err := model.MarkChannelKeyUsage(channel.Id, fingerprint, usage.PeriodStart, "paused_at"); err == nil && marked {
-		notifyKeyQuota(channel, key, "paused", i18n.MsgChannelKeyQuotaPausedSubject, i18n.MsgChannelKeyQuotaPausedContent, map[string]any{"Reason": reason})
+		notifyKeyQuota(channel, key, "paused", i18n.MsgChannelKeyQuotaPausedSubject, i18n.MsgChannelKeyQuotaPausedContent, map[string]any{
+			"Used":  formatKeyQuota(usage.UsedQuota),
+			"Limit": formatKeyQuota(cfg.MonthlyQuota),
+		})
 	}
 }
 

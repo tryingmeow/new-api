@@ -107,10 +107,7 @@ import {
   CodexUsageDialog,
   type CodexUsageDialogData,
 } from './dialogs/codex-usage-dialog'
-import {
-  KeyQuotaSummaryBar,
-  QuotaResumeHint,
-} from './key-quota/key-quota-summary'
+import { KeyQuotaSummaryBar } from './key-quota/key-quota-summary'
 import { NumericSpinnerInput } from './numeric-spinner-input'
 
 function parseIonetMeta(otherInfo: string | null | undefined): null | {
@@ -352,13 +349,19 @@ const SENSITIVE_MASK = '••••'
 /** Used/remaining, with this period's quota cap bar below when one is set. */
 function BalanceWithQuotaCell(props: { channel: Channel }) {
   const { sensitiveVisible } = useChannels()
-  if (isTagAggregateRow(props.channel)) {
+  const layout = useContext(ChannelRowActionsLayoutContext)
+  // The card shows the quota on its own row.
+  if (layout === 'card' || isTagAggregateRow(props.channel)) {
     return <BalanceCell channel={props.channel} />
   }
   return (
     <div className='flex flex-col gap-1'>
       <BalanceCell channel={props.channel} />
-      <KeyQuotaSummaryBar channel={props.channel} masked={!sensitiveVisible} />
+      <KeyQuotaSummaryBar
+        channel={props.channel}
+        masked={!sensitiveVisible}
+        className='text-xs'
+      />
     </div>
   )
 }
@@ -1112,22 +1115,6 @@ export function useChannelsColumns(
                 </TooltipProvider>
               )
             }
-          }
-
-          if (status === CHANNEL_STATUS.QUOTA_PAUSED) {
-            return (
-              <div className='flex flex-col items-start gap-0.5'>
-                <StatusBadge
-                  label={label}
-                  variant={config.variant}
-                  size='sm'
-                  copyable={false}
-                />
-                <QuotaResumeHint
-                  nextResetAt={channel.key_quota_summary?.next_reset_at}
-                />
-              </div>
-            )
           }
 
           return (

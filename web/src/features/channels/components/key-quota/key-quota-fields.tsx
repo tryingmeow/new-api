@@ -26,6 +26,12 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from '@/components/ui/input-group'
 import { Switch } from '@/components/ui/switch'
 import { getCurrencyLabel } from '@/lib/currency'
 import {
@@ -34,23 +40,23 @@ import {
   quotaUnitsToEditableAmount,
 } from '@/lib/format'
 
+import { useServerDateFormatter } from '../../hooks/use-key-quota-format'
 import { useServerUtcOffset } from '../../hooks/use-server-utc-offset'
-import {
-  computeNextReset,
-  formatResetHour,
-  type KeyQuotaField,
-} from '../../lib/key-quota'
+import { computeNextReset, type KeyQuotaField } from '../../lib/key-quota'
 import type { KeyQuotaConfig } from '../../types'
 
 type KeyQuotaFieldsProps = {
   value: KeyQuotaConfig
   onChange: (value: KeyQuotaConfig) => void
+  /** The amount is per key and per period on a multi-key channel. */
+  isMultiKey: boolean
   /** i18n keys of the fields' errors. */
   errors?: Partial<Record<KeyQuotaField, string | undefined>>
   disabled?: boolean
 }
 
-function MonthlyQuotaInput(props: {
+/** A money amount edited in the display currency and stored in quota units. */
+export function MonthlyQuotaInput(props: {
   id: string
   value: number
   onChange: (quota: number) => void
@@ -95,100 +101,112 @@ function MonthlyQuotaInput(props: {
   )
 }
 
-function IntegerInput(props: {
-  id: string
+function SuffixedIntegerInput(props: {
+  id?: string
   value: number
   min: number
   max: number
+  suffix: string
   onChange: (value: number) => void
   disabled?: boolean
   invalid: boolean
   describedBy?: string
+  ariaLabel?: string
 }) {
   return (
-    <Input
-      id={props.id}
-      type='number'
-      inputMode='numeric'
-      min={props.min}
-      max={props.max}
-      step={1}
-      value={props.value}
-      disabled={props.disabled}
-      aria-invalid={props.invalid || undefined}
-      aria-describedby={props.describedBy}
-      onChange={(e) => {
-        const parsed = Number.parseInt(e.target.value, 10)
-        props.onChange(Number.isFinite(parsed) ? parsed : 0)
-      }}
-    />
+    <InputGroup>
+      <InputGroupInput
+        id={props.id}
+        type='number'
+        inputMode='numeric'
+        min={props.min}
+        max={props.max}
+        step={1}
+        value={props.value}
+        disabled={props.disabled}
+        aria-label={props.ariaLabel}
+        aria-invalid={props.invalid || undefined}
+        aria-describedby={props.describedBy}
+        onChange={(e) => {
+          const parsed = Number.parseInt(e.target.value, 10)
+          props.onChange(Number.isFinite(parsed) ? parsed : 0)
+        }}
+      />
+      <InputGroupAddon align='inline-end'>
+        <InputGroupText>{props.suffix}</InputGroupText>
+      </InputGroupAddon>
+    </InputGroup>
   )
 }
 
-/**
- * Monthly quota cap: amount, refresh time and the warn/stop lines. Shared by
- * the channel drawer and the key editor.
- */
+/** The quota cap: switch, amount, refresh time and the warn/stop lines. */
 export function KeyQuotaFields(props: KeyQuotaFieldsProps) {
   const { t } = useTranslation()
   const baseId = useId()
+  const formatDate = useServerDateFormatter()
+  const utcOffset = useServerUtcOffset()
   const value = props.value
   const set = <K extends KeyQuotaField>(field: K, next: KeyQuotaConfig[K]) =>
     props.onChange({ ...value, [field]: next })
   const error = (field: KeyQuotaField) => props.errors?.[field]
   const errorId = (field: KeyQuotaField) =>
     error(field) ? `${baseId}-${field}-error` : undefined
-  const utcOffset = useServerUtcOffset()
-  const fieldsDisabled = props.disabled || !value.enabled
-  const validTime =
-    value.reset_day >= 1 &&
-    value.reset_day <= 31 &&
-    value.reset_hour >= 0 &&
-    value.reset_hour <= 23
-  const nextReset = validTime
-    ? formatResetHour(
-        computeNextReset(value.reset_day, value.reset_hour, utcOffset),
-        utcOffset
-      )
-    : '-'
-  const currency = getCurrencyLabel()
-
   const renderError = (field: KeyQuotaField) => {
     const message = error(field)
     if (!message) return null
     return <FieldError id={errorId(field)}>{t(message)}</FieldError>
   }
 
+  const switchRow = (
+    <Field orientation='horizontal' className='justify-between'>
+      <div className='space-y-0.5'>
+        <FieldLabel htmlFor={`${baseId}-enabled`}>
+          {t('Enable quota cap')}
+        </FieldLabel>
+        <FieldDescription>
+          {t('Cools down at the stop line and comes back on the refresh day')}
+        </FieldDescription>
+      </div>
+      <Switch
+        id={`${baseId}-enabled`}
+        checked={value.enabled}
+        disabled={props.disabled}
+        onCheckedChange={(checked) => set('enabled', checked)}
+      />
+    </Field>
+  )
+  if (!value.enabled) return switchRow
+
+  const currency = getCurrencyLabel()
+  const validTime =
+    value.reset_day >= 1 &&
+    value.reset_day <= 31 &&
+    value.reset_hour >= 0 &&
+    value.reset_hour <= 23
+  const nextReset = validTime
+    ? computeNextReset(value.reset_day, value.reset_hour, utcOffset)
+    : null
+  const timeDescId = `${baseId}-next-reset`
+  const timeDescribedBy =
+    [timeDescId, errorId('reset_day'), errorId('reset_hour')]
+      .filter(Boolean)
+      .join(' ') || undefined
+
   return (
     <div className='space-y-4'>
-      <Field orientation='horizontal' className='justify-between'>
-        <div className='space-y-0.5'>
-          <FieldLabel htmlFor={`${baseId}-enabled`}>
-            {t('Enable quota cap')}
-          </FieldLabel>
-          <FieldDescription>
-            {t(
-              'Pause the key before it goes over its monthly credit, and resume it on the refresh day'
-            )}
-          </FieldDescription>
-        </div>
-        <Switch
-          id={`${baseId}-enabled`}
-          checked={value.enabled}
-          disabled={props.disabled}
-          onCheckedChange={(checked) => set('enabled', checked)}
-        />
-      </Field>
+      {switchRow}
 
       <div className='grid gap-4 sm:grid-cols-2'>
-        <Field className='sm:col-span-2'>
+        <Field>
           <FieldLabel htmlFor={`${baseId}-monthly_quota`}>
-            {t('Monthly quota ({{currency}})', { currency })}
+            {props.isMultiKey
+              ? t('Quota per key per period ({{currency}})', { currency })
+              : t('Monthly quota ({{currency}})', { currency })}
           </FieldLabel>
           <MonthlyQuotaInput
             id={`${baseId}-monthly_quota`}
             value={value.monthly_quota}
-            disabled={fieldsDisabled}
+            disabled={props.disabled}
             invalid={Boolean(error('monthly_quota'))}
             describedBy={errorId('monthly_quota')}
             onChange={(quota) => set('monthly_quota', quota)}
@@ -196,78 +214,79 @@ export function KeyQuotaFields(props: KeyQuotaFieldsProps) {
           {renderError('monthly_quota')}
         </Field>
 
-        <Field>
-          <FieldLabel htmlFor={`${baseId}-reset_day`}>
-            {t('Refresh day (1-31)')}
+        <Field aria-labelledby={`${baseId}-time-label`}>
+          <FieldLabel id={`${baseId}-time-label`}>
+            {t('Refresh time')}
           </FieldLabel>
-          <IntegerInput
-            id={`${baseId}-reset_day`}
-            value={value.reset_day}
-            min={1}
-            max={31}
-            disabled={fieldsDisabled}
-            invalid={Boolean(error('reset_day'))}
-            describedBy={errorId('reset_day')}
-            onChange={(day) => set('reset_day', day)}
-          />
+          <div className='grid grid-cols-2 gap-2'>
+            <SuffixedIntegerInput
+              value={value.reset_day}
+              min={1}
+              max={31}
+              suffix={t('day of the month')}
+              ariaLabel={t('day of the month')}
+              disabled={props.disabled}
+              invalid={Boolean(error('reset_day'))}
+              describedBy={timeDescribedBy}
+              onChange={(day) => set('reset_day', day)}
+            />
+            <SuffixedIntegerInput
+              value={value.reset_hour}
+              min={0}
+              max={23}
+              suffix={t("o'clock")}
+              ariaLabel={t("o'clock")}
+              disabled={props.disabled}
+              invalid={Boolean(error('reset_hour'))}
+              describedBy={timeDescribedBy}
+              onChange={(hour) => set('reset_hour', hour)}
+            />
+          </div>
+          {nextReset && (
+            <FieldDescription id={timeDescId}>
+              {t('Next refresh {{time}}', {
+                time: formatDate(nextReset.getTime() / 1000, true),
+              })}
+            </FieldDescription>
+          )}
           {renderError('reset_day')}
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor={`${baseId}-reset_hour`}>
-            {t('Refresh hour (0-23)')}
-          </FieldLabel>
-          <IntegerInput
-            id={`${baseId}-reset_hour`}
-            value={value.reset_hour}
-            min={0}
-            max={23}
-            disabled={fieldsDisabled}
-            invalid={Boolean(error('reset_hour'))}
-            describedBy={errorId('reset_hour')}
-            onChange={(hour) => set('reset_hour', hour)}
-          />
           {renderError('reset_hour')}
-        </Field>
-
-        <p className='text-muted-foreground text-xs sm:col-span-2'>
-          {t('Next refresh: {{time}}', { time: nextReset })}
-          {' · '}
-          {t('A shorter month uses its last day; times are server time')}
-        </p>
-
-        <Field>
-          <FieldLabel htmlFor={`${baseId}-stop_percent`}>
-            {t('Stop line (%)')}
-          </FieldLabel>
-          <IntegerInput
-            id={`${baseId}-stop_percent`}
-            value={value.stop_percent}
-            min={1}
-            max={100}
-            disabled={fieldsDisabled}
-            invalid={Boolean(error('stop_percent'))}
-            describedBy={errorId('stop_percent')}
-            onChange={(percent) => set('stop_percent', percent)}
-          />
-          {renderError('stop_percent')}
         </Field>
 
         <Field>
           <FieldLabel htmlFor={`${baseId}-warn_percent`}>
-            {t('Warning line (%)')}
+            {t('Warning line')}
           </FieldLabel>
-          <IntegerInput
+          <SuffixedIntegerInput
             id={`${baseId}-warn_percent`}
             value={value.warn_percent}
             min={1}
             max={99}
-            disabled={fieldsDisabled}
+            suffix='%'
+            disabled={props.disabled}
             invalid={Boolean(error('warn_percent'))}
             describedBy={errorId('warn_percent')}
             onChange={(percent) => set('warn_percent', percent)}
           />
           {renderError('warn_percent')}
+        </Field>
+
+        <Field>
+          <FieldLabel htmlFor={`${baseId}-stop_percent`}>
+            {t('Stop line')}
+          </FieldLabel>
+          <SuffixedIntegerInput
+            id={`${baseId}-stop_percent`}
+            value={value.stop_percent}
+            min={1}
+            max={100}
+            suffix='%'
+            disabled={props.disabled}
+            invalid={Boolean(error('stop_percent'))}
+            describedBy={errorId('stop_percent')}
+            onChange={(percent) => set('stop_percent', percent)}
+          />
+          {renderError('stop_percent')}
         </Field>
       </div>
     </div>

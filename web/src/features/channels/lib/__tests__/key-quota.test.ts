@@ -29,7 +29,7 @@ import {
 import {
   computeNextReset,
   DEFAULT_KEY_QUOTA,
-  formatResetHour,
+  formatServerDate,
   getKeyQuotaLevel,
   validateKeyQuota,
 } from '../key-quota'
@@ -61,17 +61,17 @@ function savedSettings(values: ChannelFormValues): Record<string, unknown> {
 describe('computeNextReset', () => {
   test('returns this month when the refresh time has not passed', () => {
     const next = computeNextReset(5, 8, 0, new Date(Date.UTC(2026, 10, 3, 12)))
-    expect(formatResetHour(next, 0)).toBe('2026-11-05 08:00')
+    expect(next.getTime()).toBe(Date.UTC(2026, 10, 5, 8))
   })
 
   test('returns next month when the refresh time has passed', () => {
     const next = computeNextReset(5, 8, 0, new Date(Date.UTC(2026, 10, 5, 8)))
-    expect(formatResetHour(next, 0)).toBe('2026-12-05 08:00')
+    expect(next.getTime()).toBe(Date.UTC(2026, 11, 5, 8))
   })
 
   test('uses the last day of a month shorter than the refresh day', () => {
     const next = computeNextReset(31, 0, 0, new Date(Date.UTC(2027, 1, 10)))
-    expect(formatResetHour(next, 0)).toBe('2027-02-28 00:00')
+    expect(next.getTime()).toBe(Date.UTC(2027, 1, 28))
   })
 
   test('uses the server time zone, not the browser one', () => {
@@ -79,8 +79,27 @@ describe('computeNextReset', () => {
     // 2026-11-30 17:00 UTC is already 2026-12-01 01:00 on a UTC+8 server.
     const now = new Date(Date.UTC(2026, 10, 30, 17))
     const next = computeNextReset(1, 0, offset, now)
-    expect(formatResetHour(next, offset)).toBe('2027-01-01 00:00')
     expect(next.getTime()).toBe(Date.UTC(2026, 11, 31, 16))
+  })
+})
+
+describe('formatServerDate', () => {
+  // 2026-12-31 16:00 UTC is 2027-01-01 00:00 on a UTC+8 server.
+  const date = new Date(Date.UTC(2026, 11, 31, 16))
+  const offset = 8 * 3600
+
+  test('shows the day in server time, not UTC', () => {
+    expect(formatServerDate(date, offset, 'zh-CN')).toBe('1/1')
+  })
+
+  test('adds a 24-hour time when asked', () => {
+    expect(formatServerDate(date, offset, 'zh-CN', true)).toBe('1/1 00:00')
+  })
+
+  test('orders day and month by the locale', () => {
+    expect(formatServerDate(new Date(Date.UTC(2026, 11, 17)), 0, 'fr-FR')).toBe(
+      '17/12'
+    )
   })
 })
 

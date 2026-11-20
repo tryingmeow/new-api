@@ -16,20 +16,27 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Loader2, RefreshCw } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { translateServerText } from '@/lib/server-error-message'
 
+import { MULTI_KEY_STATUS } from '../../constants'
 import { useChannelKeys } from '../../hooks/use-channel-keys'
+import {
+  useQuotaFormatter,
+  useServerDateFormatter,
+} from '../../hooks/use-key-quota-format'
 import { getMultiKeyStatusConfig } from '../../lib/multi-key-utils'
 import type { ChannelKeyRow } from '../../types'
-import { KeyNameCell, KeyRestoreCell, KeyUsageCell } from './key-quota-cells'
-import { KeyQuotaRowMenu } from './key-quota-row-menu'
+import {
+  KeyQuotaActionConfirm,
+  type KeyQuotaAction,
+} from './key-quota-action-confirm'
+import { KeyQuotaMeter, QuotaDot, type QuotaDotTone } from './key-quota-usage'
 
 type KeyUsageDialogProps = {
   open: boolean
@@ -38,127 +45,132 @@ type KeyUsageDialogProps = {
   channelName: string
 }
 
-/** Usage and names of a channel's keys; the only key view of a single-key channel. */
+function KeyUsageBody(props: { row: ChannelKeyRow }) {
+  const { t } = useTranslation()
+  const formatQuota = useQuotaFormatter()
+  const formatDate = useServerDateFormatter()
+  const row = props.row
+  const quota = row.effective_quota
+  if (!quota?.enabled || !(quota.monthly_quota > 0)) {
+    return <p className='text-muted-foreground py-6'>{t('Quota cap is off')}</p>
+  }
+
+  let tone: QuotaDotTone = 'neutral'
+  let status = t(getMultiKeyStatusConfig(row.status).label)
+  if (row.status === MULTI_KEY_STATUS.ENABLED) {
+    tone = 'success'
+    status = t('Available')
+  } else if (row.status === MULTI_KEY_STATUS.QUOTA_PAUSED) {
+    tone = 'danger'
+    status = t('Cooling down')
+  }
+  const isCooling = row.status === MULTI_KEY_STATUS.QUOTA_PAUSED
+  const used = row.used_quota ?? 0
+  const usage = t('This month {{used}} / {{limit}}', {
+    used: formatQuota(used),
+    limit: formatQuota(quota.monthly_quota),
+  })
+
+  return (
+    <div className='space-y-4 py-2'>
+      <div className='flex items-center gap-2 text-sm'>
+        <QuotaDot tone={tone} />
+        <span className='font-medium'>{status}</span>
+        {isCooling && row.next_reset_at && (
+          <span className='text-muted-foreground'>
+            · {t('Resumes {{date}}', { date: formatDate(row.next_reset_at) })}
+          </span>
+        )}
+      </div>
+      <KeyQuotaMeter
+        className='text-sm'
+        percent={row.percent ?? (used / quota.monthly_quota) * 100}
+        warnPercent={quota.warn_percent}
+        stopPercent={quota.stop_percent}
+        ariaLabel={usage}
+      >
+        {usage}
+      </KeyQuotaMeter>
+      {row.next_reset_at && (
+        <p className='text-muted-foreground text-xs'>
+          {t('Next refresh {{time}}', {
+            time: formatDate(row.next_reset_at, true),
+          })}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** This month's usage of a single-key channel, with clear and resume. */
 export function KeyUsageDialog(props: KeyUsageDialogProps) {
   const { t } = useTranslation()
   const keysQuery = useChannelKeys(props.channelId, props.open)
-  const data = keysQuery.data
-  const keys = data?.keys ?? []
+  const [action, setAction] = useState<KeyQuotaAction | null>(null)
+  const row = keysQuery.data?.keys[0]
+  const capped = row?.effective_quota?.enabled === true
 
   let body: React.ReactNode
   if (keysQuery.isLoading) {
     body = (
-      <div className='flex items-center justify-center py-12'>
-        <Loader2 className='text-muted-foreground h-8 w-8 animate-spin' />
+      <div className='flex items-center justify-center py-8'>
+        <Loader2 className='text-muted-foreground h-6 w-6 animate-spin' />
       </div>
     )
-  } else if (keys.length === 0) {
-    body = (
-      <div className='text-muted-foreground py-12 text-center'>
-        {t('No keys found')}
-      </div>
-    )
+  } else if (!row) {
+    body = <p className='text-muted-foreground py-6'>{t('No keys found')}</p>
   } else {
-    body = (
-      <StaticDataTable<ChannelKeyRow>
-        className='rounded-none border-0'
-        tableClassName='min-w-[680px]'
-        data={keys}
-        getRowKey={(row) => row.fingerprint || row.index}
-        columns={[
-          {
-            id: 'name',
-            header: t('Key'),
-            cell: (row) => <KeyNameCell row={row} />,
-          },
-          {
-            id: 'status',
-            header: t('Status'),
-            className: 'w-32',
-            cell: (row) => {
-              const config = getMultiKeyStatusConfig(row.status)
-              return (
-                <StatusBadge
-                  label={t(config.label)}
-                  variant={config.variant}
-                  copyable={false}
-                  title={
-                    row.disabled_reason
-                      ? translateServerText(t, row.disabled_reason)
-                      : undefined
-                  }
-                />
-              )
-            },
-          },
-          {
-            id: 'usage',
-            header: t('Current month'),
-            className: 'w-60',
-            cell: (row) => <KeyUsageCell row={row} />,
-          },
-          {
-            id: 'restore',
-            header: t('Resumes at'),
-            className: 'w-40',
-            cell: (row) => <KeyRestoreCell row={row} />,
-          },
-          {
-            id: 'actions',
-            header: t('Actions'),
-            className: 'w-16 text-right',
-            cellClassName: 'text-right',
-            cell: (row) => (
-              <KeyQuotaRowMenu
-                channelId={props.channelId}
-                isMultiKey={data?.is_multi_key === true}
-                row={row}
-                channelQuota={data?.quota ?? null}
-                onChanged={keysQuery.refresh}
-              />
-            ),
-          },
-        ]}
-      />
+    body = <KeyUsageBody row={row} />
+  }
+
+  let footer: React.ReactNode
+  if (row && capped) {
+    footer = (
+      <>
+        <Button variant='outline' onClick={() => setAction('reset')}>
+          {t("Clear this month's usage")}
+        </Button>
+        {row.status === MULTI_KEY_STATUS.QUOTA_PAUSED && (
+          <Button onClick={() => setAction('resume')}>{t('Resume now')}</Button>
+        )}
+      </>
     )
   }
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title={
-        <>
-          {t('Key usage')}
-          {props.channelName && (
-            <StatusBadge
-              label={props.channelName}
-              variant='neutral'
-              copyable={false}
-            />
-          )}
-        </>
-      }
-      titleClassName='flex items-center gap-2'
-      description={t(
-        "This month's usage is counted by this site; the upstream bill may differ slightly"
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        title={
+          <>
+            {t('Usage')}
+            {props.channelName && (
+              <StatusBadge
+                label={props.channelName}
+                variant='neutral'
+                copyable={false}
+              />
+            )}
+          </>
+        }
+        titleClassName='flex items-center gap-2'
+        contentClassName='max-w-md sm:max-w-md'
+        contentHeight='auto'
+        footer={footer}
+      >
+        {body}
+      </Dialog>
+      {row && (
+        <KeyQuotaActionConfirm
+          channelId={props.channelId}
+          fingerprint={row.fingerprint}
+          isMultiKey={false}
+          action={action}
+          onActionChange={setAction}
+          onDone={keysQuery.refresh}
+        />
       )}
-      contentClassName='max-h-[min(90dvh,var(--dialog-available-height))] max-w-4xl sm:max-w-3xl'
-      contentHeight='auto'
-      bodyClassName='space-y-3'
-    >
-      <div className='flex justify-end'>
-        <Button
-          variant='outline'
-          size='sm'
-          onClick={keysQuery.refresh}
-          disabled={keysQuery.isFetching}
-          aria-label={t('Refresh')}
-        >
-          <RefreshCw className='h-4 w-4' />
-        </Button>
-      </div>
-      <div className='overflow-auto rounded-md border'>{body}</div>
-    </Dialog>
+    </>
   )
 }

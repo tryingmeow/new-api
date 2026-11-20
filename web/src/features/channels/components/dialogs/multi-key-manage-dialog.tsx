@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw, Trash2, Power, PowerOff } from 'lucide-react'
+import { Loader2, Play, RefreshCw, Trash2, Power, PowerOff } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -57,6 +57,7 @@ import {
   enableAllMultiKeys,
   disableAllMultiKeys,
   deleteDisabledMultiKeys,
+  resumeChannelPausedKeys,
 } from '../../api'
 import {
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -80,7 +81,7 @@ import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import {
   KeyNameCell,
-  KeyRestoreCell,
+  KeyResumeHint,
   KeyUsageCell,
 } from '../key-quota/key-quota-cells'
 import { KeyQuotaRowMenu } from '../key-quota/key-quota-row-menu'
@@ -241,6 +242,8 @@ export function MultiKeyManageDialog({
         response = await disableAllMultiKeys(currentRow.id)
       } else if (type === 'delete-disabled') {
         response = await deleteDisabledMultiKeys(currentRow.id)
+      } else if (type === 'resume-all') {
+        response = await resumeChannelPausedKeys(currentRow.id)
       }
 
       if (response?.success) {
@@ -319,7 +322,7 @@ export function MultiKeyManageDialog({
         description={t(
           'Manage multi-key status and configuration for this channel'
         )}
-        // The usage and resume columns need the wider dialog.
+        // The usage column needs the wider dialog.
         contentClassName='flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-6xl flex-col sm:max-w-6xl'
         titleClassName='flex items-center gap-2'
         contentHeight='min(72vh, 720px)'
@@ -347,7 +350,7 @@ export function MultiKeyManageDialog({
               total={total}
             />
             <StatisticsCard
-              label={t('Quota Paused')}
+              label={t('Cooling down')}
               count={quotaPausedCount}
               total={total}
             />
@@ -391,6 +394,17 @@ export function MultiKeyManageDialog({
               >
                 <RefreshCw className='h-4 w-4' />
               </Button>
+
+              {quotaPausedCount > 0 && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  onClick={() => openConfirm({ type: 'resume-all' })}
+                >
+                  <Play className='mr-2 h-4 w-4' />
+                  {t('Resume all cooling')}
+                </Button>
+              )}
 
               {manualDisabledCount + autoDisabledCount > 0 && (
                 <Button
@@ -484,8 +498,13 @@ export function MultiKeyManageDialog({
                   {
                     id: 'status',
                     header: t('Status'),
-                    className: 'w-32',
-                    cell: (key) => renderStatusBadge(key.status),
+                    className: 'w-36',
+                    cell: (key) => (
+                      <div className='flex flex-col items-start gap-0.5'>
+                        {renderStatusBadge(key.status)}
+                        <KeyResumeHint row={keyRows.get(key.index)} />
+                      </div>
+                    ),
                   },
                   ...(keyBalances
                     ? [
@@ -518,24 +537,19 @@ export function MultiKeyManageDialog({
                         },
                       ]
                     : []),
-                  {
-                    id: 'usage',
-                    header: t('Current month'),
-                    className: 'w-56',
-                    cell: (key) => {
-                      const row = keyRows.get(key.index)
-                      return row ? <KeyUsageCell row={row} /> : '-'
-                    },
-                  },
-                  {
-                    id: 'restore',
-                    header: t('Resumes at'),
-                    className: 'w-36',
-                    cell: (key) => {
-                      const row = keyRows.get(key.index)
-                      return row ? <KeyRestoreCell row={row} /> : '-'
-                    },
-                  },
+                  ...(keysQuery.data?.quota?.enabled
+                    ? [
+                        {
+                          id: 'usage',
+                          header: t('This period'),
+                          className: 'w-56',
+                          cell: (key: KeyStatus) => {
+                            const row = keyRows.get(key.index)
+                            return row ? <KeyUsageCell row={row} /> : '-'
+                          },
+                        },
+                      ]
+                    : []),
                   {
                     id: 'reason',
                     header: t('Disabled Reason'),
@@ -568,7 +582,6 @@ export function MultiKeyManageDialog({
                           {row && (
                             <KeyQuotaRowMenu
                               channelId={currentRow.id}
-                              isMultiKey
                               row={row}
                               channelQuota={keysQuery.data?.quota ?? null}
                               onChanged={() => {

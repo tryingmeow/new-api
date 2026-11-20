@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -16,10 +15,10 @@ import (
 const maxChannelKeyNameLength = 64
 
 type channelKeyRequest struct {
-	Fingerprint string                 `json:"fingerprint"`
-	Name        string                 `json:"name"`
-	QuotaMode   string                 `json:"quota_mode"`
-	Quota       *kitdto.KeyQuotaConfig `json:"quota"`
+	Fingerprint  string `json:"fingerprint"`
+	Name         string `json:"name"`
+	QuotaMode    string `json:"quota_mode"`
+	MonthlyQuota int64  `json:"monthly_quota"`
 }
 
 // attachKeyQuotaSummaries sets the current-period key quota summary of every
@@ -30,7 +29,7 @@ func attachKeyQuotaSummaries(channels []*model.Channel) {
 	for _, channel := range channels {
 		channel.KeyQuotaSummary = &model.KeyQuotaSummary{}
 		cfg := channel.ChannelKeyQuota()
-		if cfg != nil && cfg.Enabled || len(channel.ChannelInfo.KeyMeta) > 0 {
+		if cfg != nil && cfg.Enabled {
 			ids = append(ids, channel.Id)
 			continue
 		}
@@ -141,7 +140,7 @@ func GetChannelKeys(c *gin.Context) {
 	common.ApiSuccess(c, payload)
 }
 
-// UpdateChannelKeyMeta saves the name and quota mode of one key.
+// UpdateChannelKeyMeta saves the name and quota amount of one key.
 func UpdateChannelKeyMeta(c *gin.Context) {
 	channel, ok := loadChannelWithKeys(c)
 	if !ok {
@@ -160,15 +159,11 @@ func UpdateChannelKeyMeta(c *gin.Context) {
 	case "", model.KeyQuotaModeInherit:
 		meta.QuotaMode = model.KeyQuotaModeInherit
 	case model.KeyQuotaModeCustom:
-		if request.Quota == nil {
+		if request.MonthlyQuota <= 0 {
 			common.ApiErrorT(c, "A custom key quota is required")
 			return
 		}
-		if err := request.Quota.Validate(); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		meta.Quota = request.Quota
+		meta.MonthlyQuota = request.MonthlyQuota
 	default:
 		common.ApiErrorT(c, "Invalid key quota mode")
 		return

@@ -24,73 +24,54 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 
 import { saveChannelKeyMeta } from '../../api'
-import {
-  DEFAULT_KEY_QUOTA,
-  normalizeKeyQuota,
-  validateKeyQuota,
-  type KeyQuotaField,
-} from '../../lib/key-quota'
+import { useQuotaFormatter } from '../../hooks/use-key-quota-format'
 import type { ChannelKeyRow, KeyQuotaConfig } from '../../types'
-import { KeyQuotaFields } from './key-quota-fields'
+import { MonthlyQuotaInput } from './key-quota-fields'
 
 type EditKeyDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   channelId: number
-  isMultiKey: boolean
   row: ChannelKeyRow
-  /** The channel's default cap, the starting point of a custom cap. */
+  /** The channel's cap, which a key follows unless set separately. */
   channelQuota: KeyQuotaConfig | null
   onSaved: () => void
 }
 
 type QuotaMode = 'inherit' | 'custom'
 
-function initialQuota(
-  row: ChannelKeyRow,
-  channelQuota: KeyQuotaConfig | null
-): KeyQuotaConfig {
-  if (row.quota_mode === 'custom' && row.effective_quota) {
-    return normalizeKeyQuota(row.effective_quota)
-  }
-  // A custom cap that is turned off comes back without its config.
-  const enabled = row.quota_mode !== 'custom'
-  return { ...(channelQuota ?? DEFAULT_KEY_QUOTA), enabled }
-}
-
+/** Name and quota of one key of a multi-key channel. */
 export function EditKeyDialog(props: EditKeyDialogProps) {
   const { t } = useTranslation()
+  const formatQuota = useQuotaFormatter()
+  const customQuota = props.row.custom_quota ?? 0
   const [name, setName] = useState(props.row.name ?? '')
+  // The stored mode and amount are sent back even while the controls are
+  // hidden, because a save without them drops the key's own amount.
   const [mode, setMode] = useState<QuotaMode>(
-    props.row.quota_mode === 'custom' ? 'custom' : 'inherit'
+    customQuota > 0 ? 'custom' : 'inherit'
   )
-  const [quota, setQuota] = useState<KeyQuotaConfig>(() =>
-    initialQuota(props.row, props.channelQuota)
-  )
+  const [amount, setAmount] = useState(customQuota)
   const [showErrors, setShowErrors] = useState(false)
-
-  const issues = mode === 'custom' ? validateKeyQuota(quota) : []
-  const errors: Partial<Record<KeyQuotaField, string>> = {}
-  if (showErrors) {
-    for (const issue of issues) errors[issue.field] = issue.message
-  }
+  const channelCapped = props.channelQuota?.enabled === true
+  const amountInvalid = mode === 'custom' && !(amount > 0)
 
   const mutation = useMutation({
     mutationFn: async () => {
-      // A single-key channel keeps its cap on the channel.
-      const quotaMode: QuotaMode = props.isMultiKey ? mode : 'inherit'
       const res = await saveChannelKeyMeta(props.channelId, {
         fingerprint: props.row.fingerprint,
         name: name.trim(),
-        quota_mode: quotaMode,
-        quota: quotaMode === 'custom' ? quota : null,
+        quota_mode: mode,
+        monthly_quota: mode === 'custom' ? amount : undefined,
       })
       if (!res.success) throw createServerError(res, t('Failed to save key'))
       return res
@@ -104,7 +85,7 @@ export function EditKeyDialog(props: EditKeyDialogProps) {
   })
 
   const handleSave = () => {
-    if (props.isMultiKey && issues.length > 0) {
+    if (amountInvalid) {
       setShowErrors(true)
       return
     }
@@ -112,9 +93,15 @@ export function EditKeyDialog(props: EditKeyDialogProps) {
   }
 
   const modeOptions: { value: QuotaMode; label: string }[] = [
-    { value: 'inherit', label: t('Follow channel default') },
+    {
+      value: 'inherit',
+      label: t('Follow channel ({{amount}})', {
+        amount: formatQuota(props.channelQuota?.monthly_quota ?? 0),
+      }),
+    },
     { value: 'custom', label: t('Set separately') },
   ]
+  const amountError = showErrors && amountInvalid
 
   return (
     <Dialog
@@ -140,8 +127,8 @@ export function EditKeyDialog(props: EditKeyDialogProps) {
         </>
       }
     >
-      <div className='space-y-2'>
-        <Label htmlFor='edit-key-name'>{t('Key name')}</Label>
+      <Field>
+        <FieldLabel htmlFor='edit-key-name'>{t('Key name')}</FieldLabel>
         <Input
           id='edit-key-name'
           value={name}
@@ -149,9 +136,9 @@ export function EditKeyDialog(props: EditKeyDialogProps) {
           placeholder={t('Optional, e.g. card ending 1234')}
           onChange={(e) => setName(e.target.value)}
         />
-      </div>
+      </Field>
 
-      {props.isMultiKey ? (
+      {channelCapped ? (
         <div className='space-y-3'>
           <Label id='edit-key-quota-mode'>{t('Quota cap')}</Label>
           <RadioGroup
@@ -174,26 +161,32 @@ export function EditKeyDialog(props: EditKeyDialogProps) {
               </Label>
             ))}
           </RadioGroup>
-          {mode === 'custom' ? (
-            <div className='rounded-lg border p-4'>
-              <KeyQuotaFields
-                value={quota}
-                onChange={setQuota}
-                errors={errors}
+          {mode === 'custom' && (
+            <Field>
+              <FieldLabel htmlFor='edit-key-amount'>
+                {t('Quota per period ({{currency}})', {
+                  currency: getCurrencyLabel(),
+                })}
+              </FieldLabel>
+              <MonthlyQuotaInput
+                id='edit-key-amount'
+                value={amount}
                 disabled={mutation.isPending}
+                invalid={amountError}
+                describedBy={amountError ? 'edit-key-amount-error' : undefined}
+                onChange={setAmount}
               />
-            </div>
-          ) : (
-            <p className='text-muted-foreground text-xs'>
-              {props.channelQuota?.enabled
-                ? t('Uses the cap set on the channel')
-                : t('The channel has no cap, so this key has none either')}
-            </p>
+              {amountError && (
+                <FieldError id='edit-key-amount-error'>
+                  {t('Quota must be greater than 0')}
+                </FieldError>
+              )}
+            </Field>
           )}
         </div>
       ) : (
-        <p className='text-muted-foreground text-xs'>
-          {t('The cap of a single-key channel is set in the channel settings')}
+        <p className='text-muted-foreground text-sm'>
+          {t('The channel quota cap is off')}
         </p>
       )}
     </Dialog>

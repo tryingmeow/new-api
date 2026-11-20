@@ -222,6 +222,7 @@ import {
   MissingModelsConfirmationDialog,
   type MissingModelsAction,
 } from '../dialogs/missing-models-confirmation-dialog'
+import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import {
   PassthroughWarningDialog,
@@ -479,6 +480,7 @@ export function ChannelMutateDrawer({
   const initialStatusCodeMappingRef = useRef<string>('')
   const [statusCodeRiskOpen, setStatusCodeRiskOpen] = useState(false)
   const [keyUsageOpen, setKeyUsageOpen] = useState(false)
+  const [keysManageOpen, setKeysManageOpen] = useState(false)
   const [statusCodeRiskDetailItems, setStatusCodeRiskDetailItems] = useState<
     string[]
   >([])
@@ -4974,12 +4976,6 @@ export function ChannelMutateDrawer({
         title={t('Quota cap')}
         icon={<Gauge className='size-4' />}
       />
-      {(isMultiKeyChannel ||
-        (!isEditing && multiKeyMode === 'multi_to_single')) && (
-        <p className='text-muted-foreground text-xs'>
-          {t('These are the defaults; each key can be changed on its own')}
-        </p>
-      )}
       <FormField
         control={form.control}
         name='key_quota'
@@ -4987,20 +4983,28 @@ export function ChannelMutateDrawer({
           <KeyQuotaFields
             value={field.value ?? DEFAULT_KEY_QUOTA}
             onChange={field.onChange}
+            isMultiKey={
+              isMultiKeyChannel ||
+              (!isEditing && multiKeyMode === 'multi_to_single')
+            }
             errors={keyQuotaFieldErrors}
             disabled={sensitiveLocked || isSubmitting}
           />
         )}
       />
-      {isEditing && channelId && (
+      {isEditing && channelId && formValues.key_quota?.enabled && (
         <div className='flex justify-end'>
           <Button
             type='button'
             variant='outline'
             size='sm'
-            onClick={() => setKeyUsageOpen(true)}
+            onClick={() =>
+              isMultiKeyChannel
+                ? setKeysManageOpen(true)
+                : setKeyUsageOpen(true)
+            }
           >
-            {isMultiKeyChannel ? t('Key usage') : t('Key usage and name')}
+            {isMultiKeyChannel ? t('Manage keys') : t('Usage')}
           </Button>
         </div>
       )}
@@ -5510,6 +5514,10 @@ export function ChannelMutateDrawer({
           channelId={channelId}
           channelName={currentRow?.name ?? ''}
         />
+      )}
+
+      {keysManageOpen && (
+        <MultiKeyManageDialog open onOpenChange={setKeysManageOpen} />
       )}
 
       {loginRequest && (

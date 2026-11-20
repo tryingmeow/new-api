@@ -79,7 +79,7 @@ export function validateKeyQuota(config: KeyQuotaConfig): KeyQuotaIssue[] {
   if (!(config.monthly_quota > 0)) {
     issues.push({
       field: 'monthly_quota',
-      message: 'Monthly quota must be greater than 0',
+      message: 'Quota must be greater than 0',
     })
   }
   if (config.reset_day < 1 || config.reset_day > 31) {
@@ -149,25 +149,29 @@ export function computeNextReset(
   return resetDateIn(year, month + 1, resetDay, resetHour, offsetSeconds)
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
-/** YYYY-MM-DD HH:00 in server local time. */
-export function formatResetHour(date: Date, offsetSeconds: number): string {
-  const wall = serverWallClock(date.getTime(), offsetSeconds)
-  return `${wall.getUTCFullYear()}-${pad2(wall.getUTCMonth() + 1)}-${pad2(
-    wall.getUTCDate()
-  )} ${pad2(wall.getUTCHours())}:00`
-}
-
-/** Day of the month (server local time) a unix timestamp (seconds) falls on, or null. */
-export function resetDayOfMonth(
-  timestamp: number | null | undefined,
-  offsetSeconds: number
-): number | null {
-  if (!timestamp || timestamp <= 0) return null
-  return serverWallClock(timestamp * 1000, offsetSeconds).getUTCDate()
+/**
+ * A date in server local time for the given Intl locale: month and day, plus
+ * the hour and minute when `withTime` is set.
+ */
+export function formatServerDate(
+  date: Date,
+  offsetSeconds: number,
+  locale: string | undefined,
+  withTime = false
+): string {
+  const options: Intl.DateTimeFormatOptions = {
+    month: 'numeric',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }
+  if (withTime) {
+    options.hour = '2-digit'
+    options.minute = '2-digit'
+    options.hourCycle = 'h23'
+  }
+  return new Intl.DateTimeFormat(locale, options).format(
+    serverWallClock(date.getTime(), offsetSeconds)
+  )
 }
 
 export function getKeyQuotaLevel(
@@ -181,8 +185,9 @@ export function getKeyQuotaLevel(
   return 'normal'
 }
 
+/** Below the warning line the bar keeps the site's primary color. */
 export const KEY_QUOTA_LEVEL_INDICATOR_CLASS: Record<KeyQuotaLevel, string> = {
-  normal: '[&_[data-slot=progress-indicator]]:bg-success',
+  normal: '',
   warn: '[&_[data-slot=progress-indicator]]:bg-warning',
   stop: '[&_[data-slot=progress-indicator]]:bg-destructive',
 }

@@ -21,24 +21,27 @@ const (
 	KeyQuotaModeNone    = "none"
 )
 
-// KeyMeta is what an administrator records about one key of a channel.
+// KeyMeta is what an administrator records about one key of a channel. A
+// custom key replaces only the amount of the channel quota.
 type KeyMeta struct {
-	Name      string              `json:"name,omitempty"`
-	QuotaMode string              `json:"quota_mode,omitempty"`
-	Quota     *dto.KeyQuotaConfig `json:"quota,omitempty"`
+	Name         string `json:"name,omitempty"`
+	QuotaMode    string `json:"quota_mode,omitempty"`
+	MonthlyQuota int64  `json:"monthly_quota,omitempty"`
 }
 
-// KeyQuotaSummary aggregates the current-period key quota usage of a channel.
+// KeyQuotaSummary aggregates the current-period key quota usage of a channel
+// over its usable keys: the enabled ones and the quota-paused ones.
 type KeyQuotaSummary struct {
-	Enabled     bool    `json:"enabled"`
-	UsedQuota   int64   `json:"used_quota"`
-	LimitQuota  int64   `json:"limit_quota"`
-	Percent     float64 `json:"percent"`
-	PausedKeys  int     `json:"paused_keys"`
-	TotalKeys   int     `json:"total_keys"`
-	NextResetAt int64   `json:"next_reset_at"`
-	// WarnPercent and StopPercent are the lowest lines among the keys with a
-	// quota, for colouring the aggregate bar; 0 when no key has a quota.
+	Enabled       bool    `json:"enabled"`
+	UsedQuota     int64   `json:"used_quota"`
+	LimitQuota    int64   `json:"limit_quota"`
+	Percent       float64 `json:"percent"`
+	AvailableKeys int     `json:"available_keys"`
+	PausedKeys    int     `json:"paused_keys"`
+	TotalKeys     int     `json:"total_keys"`
+	NextResetAt   int64   `json:"next_reset_at"`
+	// WarnPercent and StopPercent are the lines of the channel quota, for
+	// colouring the aggregate bar; 0 when the quota is off.
 	WarnPercent int `json:"warn_percent"`
 	StopPercent int `json:"stop_percent"`
 }
@@ -108,19 +111,17 @@ func (channel *Channel) ChannelKeyQuota() *dto.KeyQuotaConfig {
 }
 
 // EffectiveKeyQuota returns the quota mode of the key with fingerprint and
-// the enabled quota config it follows, nil when none applies.
+// the quota config it follows, nil while the channel quota is off. A custom
+// key keeps the channel's reset time and lines with its own amount.
 func (channel *Channel) EffectiveKeyQuota(fingerprint string) (string, *dto.KeyQuotaConfig) {
-	meta := channel.ChannelInfo.KeyMeta[fingerprint]
-	if meta.QuotaMode == KeyQuotaModeCustom && meta.Quota != nil {
-		if !meta.Quota.Enabled {
-			return KeyQuotaModeCustom, nil
-		}
-		cfg := meta.Quota.Normalized()
-		return KeyQuotaModeCustom, &cfg
-	}
 	cfg := channel.ChannelKeyQuota()
 	if cfg == nil || !cfg.Enabled {
 		return KeyQuotaModeNone, nil
+	}
+	meta := channel.ChannelInfo.KeyMeta[fingerprint]
+	if meta.QuotaMode == KeyQuotaModeCustom && meta.MonthlyQuota > 0 {
+		cfg.MonthlyQuota = meta.MonthlyQuota
+		return KeyQuotaModeCustom, cfg
 	}
 	return KeyQuotaModeInherit, cfg
 }

@@ -68,6 +68,7 @@ export const keyQuotaSummarySchema = z.object({
   used_quota: z.number().default(0),
   limit_quota: z.number().default(0),
   percent: z.number().nullish(),
+  available_keys: z.number().default(0),
   paused_keys: z.number().default(0),
   total_keys: z.number().default(0),
   next_reset_at: z.number().nullish(),
@@ -193,10 +194,12 @@ export interface ChannelKeyRow {
   fingerprint: string
   preview: string
   name: string
-  status: number // 1 enabled, 2 manual disabled, 3 auto disabled, 4 quota paused
+  status: number // 1 enabled, 2 manual disabled, 3 auto disabled, 4 cooling down
   disabled_reason?: string
   quota_mode: KeyQuotaMode
   effective_quota: KeyQuotaConfig | null
+  /** The key's own amount, kept while the channel cap is off; 0 when it follows the channel. */
+  custom_quota?: number
   used_quota: number
   request_count: number
   period_start?: number
@@ -221,7 +224,8 @@ export interface SaveKeyMetaParams {
   fingerprint: string
   name: string
   quota_mode: 'inherit' | 'custom'
-  quota?: KeyQuotaConfig | null
+  /** Required when quota_mode is custom. */
+  monthly_quota?: number
 }
 
 export interface AdvancedCustomConfig {
@@ -354,6 +358,7 @@ export type MultiKeyConfirmAction = {
     | 'delete'
     | 'enable-all'
     | 'disable-all'
+    | 'resume-all'
     | 'delete-disabled'
   keyIndex?: number
 }
