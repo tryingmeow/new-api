@@ -2,8 +2,10 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -318,7 +321,7 @@ func TestKeyQuotaWithoutChannelAmountOnlyCapsCustomKeys(t *testing.T) {
 	RecordChannelKeyUsage(channel.Id, "sk-no-amount-bbbb", 950, 1)
 	stored := storedQuotaChannel(t, channel.Id)
 	assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 0, "a key without an amount never cools on usage")
-	assert.Equal(t, common.ChannelStatusQuotaPaused, stored.ChannelInfo.MultiKeyStatusList[1])
+	assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 1, "the default stop line is the whole amount")
 
 	usages, err := model.GetChannelKeyUsages([]int{channel.Id})
 	require.NoError(t, err)
@@ -332,6 +335,9 @@ func TestKeyQuotaWithoutChannelAmountOnlyCapsCustomKeys(t *testing.T) {
 	assert.EqualValues(t, 1000950, summary.UsedQuota)
 	assert.EqualValues(t, 1000, summary.LimitQuota)
 	assert.InDelta(t, 95, summary.Percent, 0.001, "the percent compares only the capped keys")
+
+	RecordChannelKeyUsage(channel.Id, "sk-no-amount-bbbb", 50, 1)
+	assert.Equal(t, common.ChannelStatusQuotaPaused, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList[1])
 }
 
 func TestIsUpstreamQuotaExhausted(t *testing.T) {
@@ -409,4 +415,92 @@ func TestUpstreamQuotaExhaustionCoolsKeyUntilItsReset(t *testing.T) {
 	assert.Empty(t, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList)
 	events = RequestPolicy(c).Events()
 	assert.Equal(t, "unchanged", events[len(events)-1].Health)
+}
+
+// An upstream may credit a renewed account hours after the key's reset. A key
+// that ran out within the first day of its period is retried hourly through
+// that day; one that ran out later waits for its next reset. The retries send
+// at most one pause and one resume notice per period.
+func TestUpstreamExhaustionAfterResetIsRetriedHourly(t *testing.T) {
+	setupKeyQuotaTest(t)
+	autoDisable, errorLog, notifyLimit := common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled, constant.NotifyLimitCount
+	client, workerURL := httpClient, system_setting.WorkerUrl
+	fetch := system_setting.GetFetchSetting()
+	fetchSetting := *fetch
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled, constant.NotifyLimitCount = autoDisable, errorLog, notifyLimit
+		httpClient, system_setting.WorkerUrl = client, workerURL
+		*fetch = fetchSetting
+		model.DB.Exec("DELETE FROM users WHERE username = ?", "key-quota-root")
+	})
+	common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled, constant.NotifyLimitCount = false, false, 100
+
+	var mutex sync.Mutex
+	notices := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload WebhookPayload
+		if common.DecodeJson(r.Body, &payload) == nil {
+			mutex.Lock()
+			notices[payload.Type]++
+			mutex.Unlock()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	httpClient, system_setting.WorkerUrl = server.Client(), ""
+	fetch.EnableSSRFProtection = false
+	setting, err := common.Marshal(kitdto.UserSetting{NotifyType: kitdto.NotifyTypeWebhook, WebhookUrl: server.URL})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.User{Username: "key-quota-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Setting: string(setting), AffCode: "key-quota-root"}).Error)
+
+	exhausted := types.WithOpenAIError(types.OpenAIError{Message: "Your credit balance is too low", Type: "invalid_request_error"}, http.StatusBadRequest)
+	for _, multiKey := range []bool{true, false} {
+		t.Run(fmt.Sprintf("multi-key=%v", multiKey), func(t *testing.T) {
+			keys, key, keyIndex := "sk-credit-aaaa", "sk-credit-aaaa", 0
+			if multiKey {
+				keys, key, keyIndex = "sk-credit-aaaa\nsk-credit-bbbb", "sk-credit-bbbb", 1
+			}
+			channel := createKeyQuotaChannel(t, keys, multiKey)
+			fingerprint := model.KeyFingerprint(key)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, multiKey)
+			// coolAt fails the key upstream and stores at as the time it cooled.
+			coolAt := func(at time.Time) {
+				ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, multiKey, key, false), exhausted, nil)
+				stored := storedQuotaChannel(t, channel.Id)
+				require.Equal(t, common.ChannelStatusQuotaPaused, stored.KeyQuotaStatus(keyIndex))
+				if multiKey {
+					stored.ChannelInfo.MultiKeyDisabledTime[keyIndex] = at.Unix()
+					require.NoError(t, model.DB.Model(stored).Update("channel_info", stored.ChannelInfo).Error)
+					return
+				}
+				info := stored.GetOtherInfo()
+				info["status_time"] = at.Unix()
+				stored.SetOtherInfo(info)
+				require.NoError(t, model.DB.Model(stored).Update("other_info", stored.OtherInfo).Error)
+			}
+			cooledAfterResume := func(now time.Time) bool {
+				require.NoError(t, ResumeChannelKeysBelowQuota(now))
+				return storedQuotaChannel(t, channel.Id).KeyQuotaStatus(keyIndex) == common.ChannelStatusQuotaPaused
+			}
+			_, cfg := storedQuotaChannel(t, channel.Id).EffectiveKeyQuota(fingerprint)
+			start := model.QuotaPeriodStart(*cfg, time.Now())
+
+			coolAt(start.Add(30 * time.Minute))
+			assert.True(t, cooledAfterResume(start.Add(89*time.Minute)), "not retried within the hour")
+			assert.False(t, cooledAfterResume(start.Add(91*time.Minute)), "retried after an hour")
+			coolAt(start.Add(95 * time.Minute))
+			assert.False(t, cooledAfterResume(start.Add(156*time.Minute)), "retried again after the next hour")
+
+			coolAt(start.Add(25 * time.Hour))
+			assert.True(t, cooledAfterResume(start.Add(30*time.Hour)), "a key that ran out after the first day waits")
+			assert.False(t, cooledAfterResume(model.QuotaNextReset(*cfg, start).Add(time.Minute)), "resumed at its next reset")
+
+			mutex.Lock()
+			defer mutex.Unlock()
+			assert.Equal(t, 1, notices[keyQuotaNotifyType(channel.Id, fingerprint, "paused")], "one pause notice in the period")
+			assert.Equal(t, 2, notices[keyQuotaNotifyType(channel.Id, fingerprint, "resumed")], "one resume notice in each period")
+		})
+	}
 }

@@ -166,7 +166,7 @@ type KeyQuotaConfig struct {
 }
 
 const (
-	DefaultKeyQuotaStopPercent = 90
+	DefaultKeyQuotaStopPercent = 100
 	DefaultKeyQuotaWarnPercent = 80
 )
 

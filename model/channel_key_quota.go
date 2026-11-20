@@ -90,15 +90,17 @@ func (channel *Channel) QuotaKeys() []string {
 	return []string{channel.Key}
 }
 
-// KeyStatusReason is the stored reason for the status of the key at index:
-// the disabled reason of a multi-key channel key, or the channel status
-// reason.
-func (channel *Channel) KeyStatusReason(index int) string {
+// KeyStatusReason is the stored reason for the status of the key at index and
+// the unix time it was set: the disabled reason and time of a multi-key
+// channel key, or the channel status reason and time.
+func (channel *Channel) KeyStatusReason(index int) (string, int64) {
 	if channel.ChannelInfo.IsMultiKey {
-		return channel.ChannelInfo.MultiKeyDisabledReason[index]
+		return channel.ChannelInfo.MultiKeyDisabledReason[index], channel.ChannelInfo.MultiKeyDisabledTime[index]
 	}
-	reason, _ := channel.GetOtherInfo()["status_reason"].(string)
-	return reason
+	info := channel.GetOtherInfo()
+	reason, _ := info["status_reason"].(string)
+	statusTime, _ := info["status_time"].(float64)
+	return reason, int64(statusTime)
 }
 
 // KeyQuotaStatus is the status of the key at index: the key status of a

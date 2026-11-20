@@ -1,5 +1,13 @@
 # Development log
 
+## 2026-11-20 — Per-key amount caps with per-key refresh day for multi-key channels
+
+- Channel `settings.key_quota` caps each key of a channel: every key gets an optional name, refresh day and amount (`channel_info.key_meta`, keyed by key fingerprint). Usage is tracked per key and period in `channel_key_usages`. When a key reaches its stop line, it cools to status 4. The per-minute resumer brings it back at the key's own next refresh.
+- An upstream quota/credit exhaustion error (`isUpstreamQuotaExhausted`) on a capped channel cools only that key, with reason "Upstream quota exhausted", instead of auto-disabling the channel. Upstreams can credit a renewed account hours after the refresh. So a key cooled within the first 24h of its period is retried hourly through that day; a later cooling holds until the next refresh. Pause and resume notices go out at most once per period.
+- The stop-line default is 100% and the warn default is 80%. A key without an amount is never capped by usage, but still cools on upstream exhaustion.
+- Production channel 22 is configured through the admin API: 8 named keys, each with its own refresh day, $40 per key, stop 100%. Refresh time is server time (UTC).
+- Not pushed.
+
 ## 2026-11-09 — Repoint chat audit archive from OneDrive to Google Drive (`gdrive:`)
 
 - Repointed `/etc/newapi-audit.env`, `scripts/newapi-audit-archive`, and `docs/chat-audit-storage.md` from `e5onedrive:newapi-audit` to `gdrive:newapi-audit` (and added `--bind 0.0.0.0 --disable-http2` to `rclone_args`).

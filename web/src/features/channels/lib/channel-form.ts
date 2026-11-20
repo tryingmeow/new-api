@@ -544,7 +544,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
     reset_day: 1,
     reset_hour: 0,
     warn_percent: 80,
-    stop_percent: 90,
+    stop_percent: 100,
   },
   plugin_config: {},
   plugin_config_draft: null,
@@ -677,7 +677,7 @@ export function transformChannelToFormDefaults(
           reset_day: Number(stored.reset_day) || 1,
           reset_hour: Number(stored.reset_hour) || 0,
           warn_percent: Number(stored.warn_percent) || 80,
-          stop_percent: Number(stored.stop_percent) || 90,
+          stop_percent: Number(stored.stop_percent) || 100,
         }
       }
     } catch (error) {

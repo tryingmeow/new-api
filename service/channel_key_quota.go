@@ -16,7 +16,14 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 )
 
-const channelKeyQuotaResumeInterval = time.Minute
+const (
+	channelKeyQuotaResumeInterval = time.Minute
+	// An upstream may credit a renewed account hours after the key's reset.
+	// A key that ran out within upstreamCreditWindow of its period start is
+	// retried every upstreamCreditRetryInterval.
+	upstreamCreditWindow        = 24 * time.Hour
+	upstreamCreditRetryInterval = time.Hour
+)
 
 var (
 	channelKeyQuotaResumeOnce    sync.Once
@@ -85,7 +92,7 @@ func BuildChannelKeyRows(channel *model.Channel, rows []model.ChannelKeyUsage, n
 			row.CustomQuota = meta.MonthlyQuota
 		}
 		if row.Status != common.ChannelStatusEnabled {
-			row.DisabledReason = channel.KeyStatusReason(i)
+			row.DisabledReason, _ = channel.KeyStatusReason(i)
 		}
 		if cfg != nil {
 			start := model.QuotaPeriodStart(*cfg, now)
@@ -251,10 +258,10 @@ func upstreamExhaustedQuotaChannel(channelID int, err *types.NewAPIError) *model
 }
 
 // coolChannelKeyOnUpstreamExhaustion cools the key that failed with an
-// upstream quota or credit exhaustion on a channel that caps its keys. The
-// key stays paused until its own next reset, and the per-minute resumer
-// leaves it alone until then. It reports whether the channel caps its keys,
-// in which case the error must not disable the channel or the key.
+// upstream quota or credit exhaustion on a channel that caps its keys, until
+// the resumer retries it (see ResumeChannelKeysBelowQuota). The pause notice
+// goes out once per period. It reports whether the channel caps its keys, in
+// which case the error must not disable the channel or the key.
 func coolChannelKeyOnUpstreamExhaustion(channelError types.ChannelError, err *types.NewAPIError) bool {
 	channel := upstreamExhaustedQuotaChannel(channelError.ChannelId, err)
 	if channel == nil {
@@ -269,19 +276,17 @@ func coolChannelKeyOnUpstreamExhaustion(channelError types.ChannelError, err *ty
 	if cfg == nil {
 		return false
 	}
-	// The paused flag of the period is what keeps the resumer away, so it is
-	// set before the key is paused.
-	periodStart := model.QuotaPeriodStart(*cfg, time.Now()).Unix()
-	if _, err := model.MarkChannelKeyUsage(channel.Id, fingerprint, periodStart, "paused_at"); err != nil {
-		common.SysError(common.LogText("failed to record channel key pause: channel_id=%d, key=%s, error=%v", channel.Id, fingerprint, err))
-	}
 	changed, pauseErr := model.SetChannelKeyQuotaPaused(channel.Id, fingerprint, true, keyQuotaReasonUpstreamExhausted)
 	if pauseErr != nil {
 		common.SysError(common.LogText("failed to pause channel key: channel_id=%d, key=%s, error=%v", channel.Id, fingerprint, pauseErr))
 		return true
 	}
-	if changed {
-		common.SysLog(common.LogText("channel key paused by upstream quota exhaustion: channel_id=%d, key=%s", channel.Id, fingerprint))
+	if !changed {
+		return true
+	}
+	common.SysLog(common.LogText("channel key paused by upstream quota exhaustion: channel_id=%d, key=%s", channel.Id, fingerprint))
+	periodStart := model.QuotaPeriodStart(*cfg, time.Now()).Unix()
+	if marked, err := model.MarkChannelKeyUsage(channel.Id, fingerprint, periodStart, "paused_at"); err == nil && marked {
 		notifyKeyQuota(channel, key, "paused", i18n.MsgChannelKeyQuotaPausedSubject, i18n.MsgChannelKeyQuotaUpstreamExhaustedContent, map[string]any{})
 	}
 	return true
@@ -343,9 +348,11 @@ func ResumeChannelPausedKeys(channel *model.Channel) (int, error) {
 
 // ResumeChannelKeysBelowQuota enables every quota-paused key whose current
 // period usage is below its stop line, or that no quota applies to any more.
-// A key paused for upstream exhaustion waits for its next period, whose
-// ledger row has not been paused yet. It reads only stored state, so it is
-// safe to run after a restart.
+// A key cooled for upstream exhaustion waits for its next reset, unless it
+// was cooled within the first day of its current period: the upstream may
+// not have credited the renewed account yet, so that key is retried hourly
+// through that day. The resume notice goes out once per period. It reads only
+// stored state, so it is safe to run after a restart.
 func ResumeChannelKeysBelowQuota(now time.Time) error {
 	var channels []*model.Channel
 	if err := model.DB.Find(&channels).Error; err != nil {
@@ -369,8 +376,11 @@ func ResumeChannelKeysBelowQuota(now time.Time) error {
 				if model.KeyQuotaStopReached(*cfg, usage.UsedQuota) {
 					continue
 				}
-				if usage.PausedAt != 0 && channel.KeyStatusReason(i) == keyQuotaReasonUpstreamExhausted {
-					continue
+				if reason, cooledAt := channel.KeyStatusReason(i); reason == keyQuotaReasonUpstreamExhausted && cooledAt >= periodStart {
+					sinceStart := time.Duration(cooledAt-periodStart) * time.Second
+					if sinceStart >= upstreamCreditWindow || now.Sub(time.Unix(cooledAt, 0)) < upstreamCreditRetryInterval {
+						continue
+					}
 				}
 			}
 			changed, err := model.SetChannelKeyQuotaPaused(channel.Id, fingerprint, false, "")
