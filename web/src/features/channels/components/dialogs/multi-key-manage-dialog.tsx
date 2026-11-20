@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
-import { Loader2, Play, RefreshCw, Trash2, Power, PowerOff } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Loader2, RefreshCw, Trash2, Power, PowerOff, Play } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -36,17 +36,24 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { formatQuota, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerMessage,
   translateServerText,
 } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -57,13 +64,15 @@ import {
   enableAllMultiKeys,
   disableAllMultiKeys,
   deleteDisabledMultiKeys,
-  resumeChannelPausedKeys,
+  getChannelKeys,
+  resumeChannelKey,
+  resetChannelKeyUsage,
+  resumeChannelCoolingKeys,
 } from '../../api'
 import {
   CHANNEL_TYPE_TASK_PLUGIN,
   MULTI_KEY_FILTER_OPTIONS,
 } from '../../constants'
-import { useChannelKeys } from '../../hooks/use-channel-keys'
 import {
   channelsQueryKeys,
   formatTimestamp,
@@ -72,6 +81,7 @@ import {
   isDestructiveAction,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
+import { getKeyQuotaVariant } from '../../lib/key-quota'
 import type {
   ChannelKeyRow,
   KeyStatus,
@@ -79,12 +89,7 @@ import type {
 } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
-import {
-  KeyNameCell,
-  KeyResumeHint,
-  KeyUsageCell,
-} from '../key-quota/key-quota-cells'
-import { KeyQuotaRowMenu } from '../key-quota/key-quota-row-menu'
+import { KeyAmountDialog } from './key-amount-dialog'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
 
@@ -113,12 +118,6 @@ export function MultiKeyManageDialog({
     ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
   )
 
-  // Names, usage and caps of the keys, matched to the rows by index.
-  const keysQuery = useChannelKeys(currentRow?.id ?? null, open)
-  const keyRows = new Map<number, ChannelKeyRow>(
-    (keysQuery.data?.keys ?? []).map((row) => [row.index, row])
-  )
-
   // Data state
   const [isLoading, setIsLoading] = useState(false)
   const [keys, setKeys] = useState<KeyStatus[]>([])
@@ -130,6 +129,25 @@ export function MultiKeyManageDialog({
   const [manualDisabledCount, setManualDisabledCount] = useState(0)
   const [autoDisabledCount, setAutoDisabledCount] = useState(0)
   const [quotaPausedCount, setQuotaPausedCount] = useState(0)
+  const [amountKey, setAmountKey] = useState<ChannelKeyRow | null>(null)
+
+  // Usage this period, for channels with a usage cap or cooling keys.
+  const channelId = currentRow?.id ?? 0
+  const keyQuotaSummary = currentRow?.key_quota_summary
+  const { data: keysData } = useQuery({
+    queryKey: channelsQueryKeys.keys(channelId),
+    queryFn: () => getChannelKeys(channelId),
+    enabled:
+      open &&
+      Boolean(
+        keyQuotaSummary?.enabled ||
+        keyQuotaSummary?.paused_keys ||
+        quotaPausedCount
+      ),
+  })
+  const keyQuota = keysData?.quota?.enabled ? keysData.quota : null
+  const keyRows = new Map(keysData?.keys.map((row) => [row.index, row]))
+  const showCooling = Boolean(keyQuota) || quotaPausedCount > 0
 
   // UI state
   const [statusFilter, setStatusFilter] = useState<number | null>(null)
@@ -227,6 +245,8 @@ export function MultiKeyManageDialog({
     setIsPerformingAction(true)
     try {
       const { type, keyIndex } = confirmAction
+      const fingerprint =
+        keyIndex === undefined ? undefined : keyRows.get(keyIndex)?.fingerprint
       let response
 
       // Execute the appropriate action
@@ -242,8 +262,12 @@ export function MultiKeyManageDialog({
         response = await disableAllMultiKeys(currentRow.id)
       } else if (type === 'delete-disabled') {
         response = await deleteDisabledMultiKeys(currentRow.id)
+      } else if (type === 'resume' && fingerprint) {
+        response = await resumeChannelKey(currentRow.id, fingerprint)
+      } else if (type === 'reset-usage' && fingerprint) {
+        response = await resetChannelKeyUsage(currentRow.id, fingerprint)
       } else if (type === 'resume-all') {
-        response = await resumeChannelPausedKeys(currentRow.id)
+        response = await resumeChannelCoolingKeys(currentRow.id)
       }
 
       if (response?.success) {
@@ -253,8 +277,10 @@ export function MultiKeyManageDialog({
         queryClient.invalidateQueries({
           queryKey: channelsQueryKeys.pluginCredentials(currentRow.id),
         })
+        queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.keys(currentRow.id),
+        })
 
-        keysQuery.refresh()
         // Reload data - reset to page 1 for bulk actions
         const isBulkAction = type.includes('all') || type === 'delete-disabled'
         if (isBulkAction) {
@@ -322,8 +348,11 @@ export function MultiKeyManageDialog({
         description={t(
           'Manage multi-key status and configuration for this channel'
         )}
-        // The usage column needs the wider dialog.
-        contentClassName='flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-6xl flex-col sm:max-w-6xl'
+        // Key balances add a column, which needs the wider dialog.
+        contentClassName={cn(
+          'flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-5xl flex-col',
+          (keyBalances || keyQuota) && 'sm:max-w-5xl'
+        )}
         titleClassName='flex items-center gap-2'
         contentHeight='min(72vh, 720px)'
         bodyClassName='space-y-4'
@@ -333,7 +362,12 @@ export function MultiKeyManageDialog({
           className='flex min-h-0 flex-1 flex-col space-y-4 overflow-hidden'
         >
           {/* Statistics */}
-          <div className='grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4'>
+          <div
+            className={cn(
+              'grid shrink-0 gap-3',
+              showCooling ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+            )}
+          >
             <StatisticsCard
               label={t('Enabled')}
               count={enabledCount}
@@ -349,11 +383,13 @@ export function MultiKeyManageDialog({
               count={autoDisabledCount}
               total={total}
             />
-            <StatisticsCard
-              label={t('Cooling down')}
-              count={quotaPausedCount}
-              total={total}
-            />
+            {showCooling && (
+              <StatisticsCard
+                label={t('Cooling down')}
+                count={quotaPausedCount}
+                total={total}
+              />
+            )}
           </div>
 
           <Separator className='shrink-0' />
@@ -386,25 +422,11 @@ export function MultiKeyManageDialog({
               <Button
                 variant='outline'
                 size='sm'
-                onClick={() => {
-                  loadKeyStatus()
-                  keysQuery.refresh()
-                }}
+                onClick={() => loadKeyStatus()}
                 disabled={isLoading}
               >
                 <RefreshCw className='h-4 w-4' />
               </Button>
-
-              {quotaPausedCount > 0 && (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => openConfirm({ type: 'resume-all' })}
-                >
-                  <Play className='mr-2 h-4 w-4' />
-                  {t('Resume all cooling')}
-                </Button>
-              )}
 
               {manualDisabledCount + autoDisabledCount > 0 && (
                 <Button
@@ -414,6 +436,17 @@ export function MultiKeyManageDialog({
                 >
                   <Power className='mr-2 h-4 w-4' />
                   {t('Enable All')}
+                </Button>
+              )}
+
+              {quotaPausedCount > 0 && (
+                <Button
+                  variant='default'
+                  size='sm'
+                  onClick={() => openConfirm({ type: 'resume-all' })}
+                >
+                  <Play className='mr-2 h-4 w-4' />
+                  {t('Resume all cooling')}
                 </Button>
               )}
 
@@ -470,7 +503,7 @@ export function MultiKeyManageDialog({
             {!isLoading && !(keys.length === 0) && (
               <StaticDataTable
                 className='rounded-none border-0'
-                tableClassName='min-w-[1100px]'
+                tableClassName='min-w-[800px]'
                 data={keys}
                 getRowKey={(key) => key.index}
                 columns={[
@@ -482,29 +515,10 @@ export function MultiKeyManageDialog({
                     cell: (key) => `#${key.index + 1}`,
                   },
                   {
-                    id: 'name',
-                    header: t('Key'),
-                    className: 'min-w-44',
-                    cell: (key) => {
-                      const row = keyRows.get(key.index)
-                      if (row) return <KeyNameCell row={row} />
-                      return (
-                        <span className='text-muted-foreground font-mono text-xs'>
-                          {key.key_preview || '-'}
-                        </span>
-                      )
-                    },
-                  },
-                  {
                     id: 'status',
                     header: t('Status'),
-                    className: 'w-36',
-                    cell: (key) => (
-                      <div className='flex flex-col items-start gap-0.5'>
-                        {renderStatusBadge(key.status)}
-                        <KeyResumeHint row={keyRows.get(key.index)} />
-                      </div>
-                    ),
+                    className: 'w-32',
+                    cell: (key) => renderStatusBadge(key.status),
                   },
                   ...(keyBalances
                     ? [
@@ -537,15 +551,42 @@ export function MultiKeyManageDialog({
                         },
                       ]
                     : []),
-                  ...(keysQuery.data?.quota?.enabled
+                  ...(keyQuota
                     ? [
                         {
-                          id: 'usage',
+                          id: 'period',
                           header: t('This period'),
-                          className: 'w-56',
+                          className: 'w-44',
                           cell: (key: KeyStatus) => {
                             const row = keyRows.get(key.index)
-                            return row ? <KeyUsageCell row={row} /> : '-'
+                            const quota = row?.effective_quota
+                            if (!row || !quota) return '-'
+                            return (
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <StatusBadge
+                                      label={`${formatQuota(row.used_quota)} / ${formatQuota(quota.monthly_quota)}`}
+                                      variant={getKeyQuotaVariant(
+                                        row.percent,
+                                        quota.warn_percent,
+                                        quota.stop_percent
+                                      )}
+                                      showDot={false}
+                                      copyable={false}
+                                      className='cursor-help'
+                                    />
+                                  }
+                                />
+                                <TooltipContent>
+                                  {t('Next refresh: {{time}}', {
+                                    time: formatTimestampToDate(
+                                      row.next_reset_at
+                                    ),
+                                  })}
+                                </TooltipContent>
+                              </Tooltip>
+                            )
                           },
                         },
                       ]
@@ -572,25 +613,17 @@ export function MultiKeyManageDialog({
                     cell: (key) => {
                       const row = keyRows.get(key.index)
                       return (
-                        <div className='flex items-center justify-end gap-1'>
-                          <MultiKeyTableRowActions
-                            keyIndex={key.index}
-                            status={key.status}
-                            canDelete={canEditSensitive}
-                            onAction={openConfirm}
-                          />
-                          {row && (
-                            <KeyQuotaRowMenu
-                              channelId={currentRow.id}
-                              row={row}
-                              channelQuota={keysQuery.data?.quota ?? null}
-                              onChanged={() => {
-                                keysQuery.refresh()
-                                loadKeyStatus(currentPage, pageSize)
-                              }}
-                            />
-                          )}
-                        </div>
+                        <MultiKeyTableRowActions
+                          keyIndex={key.index}
+                          status={key.status}
+                          canDelete={canEditSensitive}
+                          onAction={openConfirm}
+                          onSetAmount={
+                            keyQuota && row
+                              ? () => setAmountKey(row)
+                              : undefined
+                          }
+                        />
                       )
                     },
                   },
@@ -641,6 +674,14 @@ export function MultiKeyManageDialog({
         isLoading={isPerformingAction}
         handleConfirm={performAction}
         finalFocus={getConfirmFinalFocus}
+      />
+
+      <KeyAmountDialog
+        key={amountKey?.fingerprint}
+        channelId={currentRow.id}
+        channelAmount={keyQuota?.monthly_quota ?? 0}
+        keyRow={amountKey}
+        onOpenChange={(open) => !open && setAmountKey(null)}
       />
     </>
   )

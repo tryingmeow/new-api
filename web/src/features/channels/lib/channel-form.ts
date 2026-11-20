@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { parseQuotaFromDollars, quotaUnitsToEditableAmount } from '@/lib/format'
+
 import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_TYPE_NEW_API,
@@ -41,11 +43,6 @@ import {
   validateAdvancedCustomConfig,
 } from './advanced-custom'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
-import {
-  DEFAULT_KEY_QUOTA,
-  normalizeKeyQuota,
-  validateKeyQuota,
-} from './key-quota'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -302,15 +299,15 @@ export const channelFormSchema = z
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
     upstream_model_update_ignored_models: z.string().optional(),
-    // Monthly quota cap (stored in settings JSON as key_quota)
+    // Usage cap of each key (settings JSON key_quota), amount as displayed
     key_quota: z
       .object({
         enabled: z.boolean(),
-        monthly_quota: z.number(),
+        amount: z.number(),
         reset_day: z.number().int(),
         reset_hour: z.number().int(),
-        stop_percent: z.number().int(),
         warn_percent: z.number().int(),
+        stop_percent: z.number().int(),
       })
       .optional(),
     // The bound plugin's channel settings (type 61, stored in settings JSON)
@@ -447,14 +444,27 @@ export const channelFormSchema = z
       )
     }
 
-    if (data.key_quota) {
-      for (const issue of validateKeyQuota(data.key_quota)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['key_quota', issue.field],
-          message: issue.message,
-        })
-      }
+    const keyQuota = data.key_quota
+    if (keyQuota?.enabled && !(keyQuota.amount > 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['key_quota', 'amount'],
+        message: 'Must be greater than 0',
+      })
+    }
+    if (
+      keyQuota?.enabled &&
+      !(
+        keyQuota.warn_percent >= 1 &&
+        keyQuota.warn_percent < keyQuota.stop_percent &&
+        keyQuota.stop_percent <= 100
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['key_quota', 'warn_percent'],
+        message: 'The warn line must be below the stop line',
+      })
     }
   })
 
@@ -526,7 +536,14 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
   advanced_custom: '',
-  key_quota: { ...DEFAULT_KEY_QUOTA },
+  key_quota: {
+    enabled: false,
+    amount: 0,
+    reset_day: 1,
+    reset_hour: 0,
+    warn_percent: 80,
+    stop_percent: 90,
+  },
   plugin_config: {},
   plugin_config_draft: null,
 }
@@ -613,7 +630,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateIgnoredModels = ''
   let advancedCustom = ''
   let pluginConfig: Record<string, unknown> = {}
-  let keyQuota = { ...DEFAULT_KEY_QUOTA }
+  let keyQuota = CHANNEL_FORM_DEFAULT_VALUES.key_quota
 
   if (channel.settings) {
     try {
@@ -651,7 +668,15 @@ export function transformChannelToFormDefaults(
         pluginConfig = parsed.plugin_config
       }
       if (isJsonObjectValue(parsed.key_quota)) {
-        keyQuota = normalizeKeyQuota(parsed.key_quota)
+        const stored = parsed.key_quota
+        keyQuota = {
+          enabled: stored.enabled === true,
+          amount: quotaUnitsToEditableAmount(Number(stored.monthly_quota) || 0),
+          reset_day: Number(stored.reset_day) || 1,
+          reset_hour: Number(stored.reset_hour) || 0,
+          warn_percent: Number(stored.warn_percent) || 80,
+          stop_percent: Number(stored.stop_percent) || 90,
+        }
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -919,12 +944,16 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.advanced_custom
   }
 
-  // A cap that was never turned on is left out of the JSON.
-  if (
-    formData.key_quota &&
-    (formData.key_quota.enabled || 'key_quota' in settingsObj)
-  ) {
-    settingsObj.key_quota = normalizeKeyQuota(formData.key_quota)
+  const keyQuota = formData.key_quota
+  if (keyQuota && (keyQuota.enabled || 'key_quota' in settingsObj)) {
+    settingsObj.key_quota = {
+      enabled: keyQuota.enabled,
+      monthly_quota: parseQuotaFromDollars(keyQuota.amount),
+      reset_day: keyQuota.reset_day,
+      reset_hour: keyQuota.reset_hour,
+      warn_percent: keyQuota.warn_percent,
+      stop_percent: keyQuota.stop_percent,
+    }
   }
 
   // Only set values are kept; the plugin's defaults apply to the rest.

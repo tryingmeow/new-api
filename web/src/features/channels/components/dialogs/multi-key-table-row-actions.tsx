@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
+import { MULTI_KEY_STATUS } from '../../constants'
 import type { MultiKeyConfirmAction } from '../../types'
 
 type MultiKeyTableRowActionsProps = {
@@ -27,6 +28,8 @@ type MultiKeyTableRowActionsProps = {
   status: number
   canDelete: boolean
   onAction: (action: MultiKeyConfirmAction) => void
+  /** Shown with Clear usage while the channel has a usage cap. */
+  onSetAmount?: () => void
 }
 
 export function MultiKeyTableRowActions({
@@ -34,15 +37,15 @@ export function MultiKeyTableRowActions({
   status,
   canDelete,
   onAction,
+  onSetAmount,
 }: MultiKeyTableRowActionsProps) {
   const { t } = useTranslation()
-  // A quota-paused key resumes from the quota menu, which warns about
-  // charges, so it only offers Disable here.
-  const isEnabled = status === 1 || status === 4
+  const isEnabled = status === 1
+  const isCooling = status === MULTI_KEY_STATUS.QUOTA_PAUSED
 
   return (
     <div className='flex justify-end gap-2'>
-      {isEnabled ? (
+      {isEnabled && (
         <Button
           variant='outline'
           size='sm'
@@ -50,7 +53,17 @@ export function MultiKeyTableRowActions({
         >
           {t('Disable')}
         </Button>
-      ) : (
+      )}
+      {isCooling && (
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={() => onAction({ type: 'resume', keyIndex })}
+        >
+          {t('Resume now')}
+        </Button>
+      )}
+      {!isEnabled && !isCooling && (
         <Button
           variant='outline'
           size='sm'
@@ -58,6 +71,20 @@ export function MultiKeyTableRowActions({
         >
           {t('Enable')}
         </Button>
+      )}
+      {onSetAmount && (
+        <>
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => onAction({ type: 'reset-usage', keyIndex })}
+          >
+            {t('Clear usage')}
+          </Button>
+          <Button variant='outline' size='sm' onClick={onSetAmount}>
+            {t('Set amount')}
+          </Button>
+        </>
       )}
       <Button
         variant='destructive'

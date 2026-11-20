@@ -33,8 +33,8 @@ import {
   Trash2,
   Copy,
   FileText,
-  Gauge,
   Eraser,
+  Gauge,
   Eye,
   RefreshCw,
   Code,
@@ -112,6 +112,7 @@ import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
+import { useStatus } from '@/hooks/use-status'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -121,6 +122,8 @@ import {
   parseChannelConnectionInfo,
   type ChannelConnectionInfo,
 } from '@/lib/channel-connection-info'
+import { getCurrencyLabel } from '@/lib/currency'
+import { formatTimestampToDate, getEditableQuotaStep } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
 import { ROLE } from '@/lib/roles'
@@ -202,7 +205,7 @@ import {
   supportsNewAPIUpstream,
 } from '../../lib/channel-plugin-extensions'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
-import { DEFAULT_KEY_QUOTA, type KeyQuotaField } from '../../lib/key-quota'
+import { getNextKeyQuotaReset } from '../../lib/key-quota'
 import {
   collectInvalidStatusCodeEntries,
   collectNewDisallowedStatusCodeRedirects,
@@ -222,7 +225,6 @@ import {
   MissingModelsConfirmationDialog,
   type MissingModelsAction,
 } from '../dialogs/missing-models-confirmation-dialog'
-import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import {
   PassthroughWarningDialog,
@@ -230,8 +232,6 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
-import { KeyQuotaFields } from '../key-quota/key-quota-fields'
-import { KeyUsageDialog } from '../key-quota/key-usage-dialog'
 import {
   ModelMappingBatchDialog,
   type ModelMappingBatchResult,
@@ -331,7 +331,6 @@ const SENSITIVE_FORM_FIELDS = [
   'header_override',
   'settings',
   'setting',
-  'key_quota',
   'advanced_custom',
   'is_enterprise_account',
   'vertex_key_type',
@@ -448,6 +447,15 @@ function SubHeading(props: {
 /** Stable empty list so memoized consumers do not re-run on every render. */
 const NO_UPSTREAM_MODELS: string[] = []
 
+const KEY_QUOTA_DAYS = Array.from({ length: 31 }, (_, i) => ({
+  value: String(i + 1),
+  label: String(i + 1),
+}))
+const KEY_QUOTA_HOURS = Array.from({ length: 24 }, (_, i) => ({
+  value: String(i),
+  label: `${String(i).padStart(2, '0')}:00`,
+}))
+
 export function ChannelMutateDrawer({
   open,
   onOpenChange,
@@ -479,8 +487,6 @@ export function ChannelMutateDrawer({
   const initialModelMappingRef = useRef<string>('')
   const initialStatusCodeMappingRef = useRef<string>('')
   const [statusCodeRiskOpen, setStatusCodeRiskOpen] = useState(false)
-  const [keyUsageOpen, setKeyUsageOpen] = useState(false)
-  const [keysManageOpen, setKeysManageOpen] = useState(false)
   const [statusCodeRiskDetailItems, setStatusCodeRiskDetailItems] = useState<
     string[]
   >([])
@@ -630,6 +636,7 @@ export function ChannelMutateDrawer({
 
   const { channelKey, isChannelKeyLoading, handleRevealKey, verification } =
     useChannelKeyDisclosure(open, channelId)
+  const serverUtcOffset = useStatus().status?.server_utc_offset ?? 0
 
   // Check if this is a multi-key channel
   const isMultiKeyChannel =
@@ -2160,6 +2167,157 @@ export function ChannelMutateDrawer({
         </FormItem>
       )}
     />
+  )
+
+  const keyQuota = formValues.key_quota
+  const keyQuotaFields = (
+    <div
+      role='group'
+      aria-label={t('Usage cap')}
+      className={channelConfigurationBlockClassName(
+        configuration.blocks.keyQuota,
+        'flex flex-col gap-4'
+      )}
+    >
+      <CardHeading
+        title={t('Usage cap')}
+        status={configuration.blocks.keyQuota}
+        icon={<Gauge className='size-4' />}
+        iconTone='chart-2'
+      />
+      <fieldset
+        disabled={sensitiveLocked}
+        className='space-y-4 disabled:opacity-60'
+      >
+        <div className='divide-border space-y-0 divide-y border-y'>
+          <FormField
+            control={form.control}
+            name='key_quota.enabled'
+            render={({ field }) => (
+              <FormItem className='flex items-center justify-between px-4 py-3'>
+                <div className='space-y-0.5'>
+                  <FormLabel>
+                    {isMultiKeyChannel ||
+                    (!isEditing && multiKeyMode === 'multi_to_single')
+                      ? t('Cap per key per period')
+                      : t('Monthly cap')}
+                  </FormLabel>
+                  {keyQuota?.enabled && (
+                    <FormDescription>
+                      {t('Next refresh: {{time}}', {
+                        time: formatTimestampToDate(
+                          getNextKeyQuotaReset(
+                            keyQuota.reset_day,
+                            keyQuota.reset_hour,
+                            serverUtcOffset
+                          )
+                        ),
+                      })}
+                    </FormDescription>
+                  )}
+                </div>
+                <FormControl>
+                  <Switch
+                    disabled={sensitiveLocked}
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+        </div>
+        {keyQuota?.enabled && (
+          <div className='grid gap-4 sm:grid-cols-2'>
+            <FormField
+              control={form.control}
+              name='key_quota.amount'
+              render={({ field }) => (
+                <FormItem className='sm:col-span-2'>
+                  <FormLabel>
+                    {t('Amount')} ({getCurrencyLabel()})
+                  </FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      step={getEditableQuotaStep()}
+                      {...field}
+                      onChange={(e) => field.onChange(Number(e.target.value))}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            {(
+              [
+                ['key_quota.reset_day', t('Refresh day'), KEY_QUOTA_DAYS],
+                ['key_quota.reset_hour', t('Refresh time'), KEY_QUOTA_HOURS],
+              ] as const
+            ).map(([name, label, items]) => (
+              <FormField
+                key={name}
+                control={form.control}
+                name={name}
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{label}</FormLabel>
+                    <Select
+                      items={items}
+                      value={String(field.value)}
+                      onValueChange={(value) => field.onChange(Number(value))}
+                    >
+                      <FormControl>
+                        <SelectTrigger className='w-full'>
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectGroup>
+                          {items.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </FormItem>
+                )}
+              />
+            ))}
+            {(
+              [
+                ['key_quota.warn_percent', t('Warn line (%)')],
+                ['key_quota.stop_percent', t('Stop line (%)')],
+              ] as const
+            ).map(([name, label]) => (
+              <FormField
+                key={name}
+                control={form.control}
+                name={name}
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{label}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={1}
+                        max={100}
+                        {...field}
+                        onChange={(e) => field.onChange(Number(e.target.value))}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            ))}
+          </div>
+        )}
+      </fieldset>
+    </div>
   )
 
   const notesFields = (
@@ -4956,61 +5114,6 @@ export function ChannelMutateDrawer({
     </div>
   )
 
-  const keyQuotaErrors = form.formState.errors.key_quota
-  const keyQuotaFieldErrors: Partial<Record<KeyQuotaField, string>> = {}
-  for (const field of Object.keys(DEFAULT_KEY_QUOTA) as KeyQuotaField[]) {
-    const message = keyQuotaErrors?.[field]?.message
-    if (message) keyQuotaFieldErrors[field] = message
-  }
-  const keyQuotaFields = (
-    <div
-      role='group'
-      aria-label={t('Quota cap')}
-      className={channelConfigurationBlockClassName(
-        configuration.blocks.keyQuota,
-        'space-y-4'
-      )}
-    >
-      <CardHeading
-        status={configuration.blocks.keyQuota}
-        title={t('Quota cap')}
-        icon={<Gauge className='size-4' />}
-      />
-      <FormField
-        control={form.control}
-        name='key_quota'
-        render={({ field }) => (
-          <KeyQuotaFields
-            value={field.value ?? DEFAULT_KEY_QUOTA}
-            onChange={field.onChange}
-            isMultiKey={
-              isMultiKeyChannel ||
-              (!isEditing && multiKeyMode === 'multi_to_single')
-            }
-            errors={keyQuotaFieldErrors}
-            disabled={sensitiveLocked || isSubmitting}
-          />
-        )}
-      />
-      {isEditing && channelId && formValues.key_quota?.enabled && (
-        <div className='flex justify-end'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            onClick={() =>
-              isMultiKeyChannel
-                ? setKeysManageOpen(true)
-                : setKeyUsageOpen(true)
-            }
-          >
-            {isMultiKeyChannel ? t('Manage keys') : t('Usage')}
-          </Button>
-        </div>
-      )}
-    </div>
-  )
-
   let submitLabel = t('Create Channel')
   if (isEditing) {
     submitLabel = t('Update Channel')
@@ -5506,19 +5609,6 @@ export function ChannelMutateDrawer({
         }}
         handleConfirm={() => handlePassthroughWarningAction(true)}
       />
-
-      {keyUsageOpen && channelId && (
-        <KeyUsageDialog
-          open
-          onOpenChange={setKeyUsageOpen}
-          channelId={channelId}
-          channelName={currentRow?.name ?? ''}
-        />
-      )}
-
-      {keysManageOpen && (
-        <MultiKeyManageDialog open onOpenChange={setKeysManageOpen} />
-      )}
 
       {loginRequest && (
         <PluginLoginDialog

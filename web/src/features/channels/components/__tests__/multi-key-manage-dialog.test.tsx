@@ -21,7 +21,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { useEffect, useState } from 'react'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
@@ -30,21 +30,9 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { channelsQueryKeys } from '../../lib'
-import {
-  channelSchema,
-  type Channel,
-  type ChannelKeyRow,
-  type KeyQuotaConfig,
-  type KeyStatus,
-} from '../../types'
+import { channelSchema, type Channel, type KeyStatus } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
-
-// Every test answers the keys request, so none reaches the network and
-// signs out the next test's user when it fails late.
-beforeEach(() => {
-  mockChannelKeys()
-})
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -71,7 +59,8 @@ const multiKeyChannel = {
 }
 
 function keyStatusResponse(keys: KeyStatus[]) {
-  const enabled = keys.filter((key) => key.status === 1).length
+  const count = (status: number) =>
+    keys.filter((key) => key.status === status).length
   return {
     data: {
       success: true,
@@ -81,27 +70,13 @@ function keyStatusResponse(keys: KeyStatus[]) {
         page: 1,
         page_size: 10,
         total_pages: 1,
-        enabled_count: enabled,
-        manual_disabled_count: 0,
-        auto_disabled_count: keys.length - enabled,
+        enabled_count: count(1),
+        manual_disabled_count: count(2),
+        auto_disabled_count: count(3),
+        quota_paused_count: count(4),
       },
     },
   }
-}
-
-/** Answers GET /api/channel/:id/keys, which the dialog loads beside the key status. */
-function mockChannelKeys(
-  keys: ChannelKeyRow[] = [],
-  quota: KeyQuotaConfig | null = null
-) {
-  return vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-    if (url.endsWith('/keys')) {
-      return {
-        data: { success: true, data: { is_multi_key: true, quota, keys } },
-      }
-    }
-    throw new Error(`unexpected GET ${url}`)
-  })
 }
 
 function OpenDialog(props: { channel: Channel }) {
@@ -288,133 +263,105 @@ test('a plugin channel shows each key its own balance', async () => {
   )
 })
 
-const cappedQuota: KeyQuotaConfig = {
-  enabled: true,
-  monthly_quota: 5_000_000,
-  reset_day: 5,
-  reset_hour: 0,
-  stop_percent: 90,
-  warn_percent: 80,
-}
-
-const coolingKey: ChannelKeyRow = {
-  index: 0,
-  fingerprint: 'abcd1234abcd1234',
-  preview: 'sk-ant-…f3c9',
-  name: 'Card 1234',
-  status: 4,
-  quota_mode: 'custom',
-  custom_quota: 5_000_000,
-  effective_quota: cappedQuota,
-  used_quota: 4_600_000,
-  request_count: 12,
-  next_reset_at: new Date(2026, 11, 5).getTime() / 1000,
-  percent: 92,
-}
-
-/** One key cooling at its stop line on a channel with the quota cap on. */
-function mockCoolingChannel() {
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
+/** Opens Manage Keys on a capped channel whose second key is cooling down. */
+function renderCappedChannel() {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const quota = {
+    enabled: true,
+    monthly_quota: 1000,
+    reset_day: 1,
+    reset_hour: 0,
+    warn_percent: 80,
+    stop_percent: 90,
+  }
+  const keyRow = (index: number, status: number, used: number) => ({
+    index,
+    fingerprint: `fp-${index}`,
+    name: '',
+    status,
+    quota_mode: 'inherit',
+    effective_quota: quota,
+    used_quota: used,
+    percent: used / 10,
+    next_reset_at: 0,
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
       data: {
-        ...keyStatusResponse([{ index: 0, status: 4 }]).data.data,
-        auto_disabled_count: 0,
-        quota_paused_count: 1,
+        is_multi_key: true,
+        quota,
+        keys: [keyRow(0, 1, 100), keyRow(1, 4, 950)],
       },
     },
   })
-  mockChannelKeys([coolingKey], cappedQuota)
-  return post
-}
-
-function renderManageDialog() {
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) =>
+    url === '/api/channel/multi_key/manage'
+      ? keyStatusResponse([
+          { index: 0, status: 1 },
+          { index: 1, status: 4 },
+        ])
+      : { data: { success: true } }
+  )
+  const channel = channelSchema.parse({
+    ...multiKeyChannel,
+    key_quota_summary: { enabled: true, paused_keys: 1 },
+  })
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChannelsProvider>
-        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        <OpenDialog channel={channel} />
       </ChannelsProvider>
     </QueryClientProvider>
   )
+  return post
 }
 
-test('a cooling key shows its name, when it resumes and its usage this period', async () => {
-  mockCoolingChannel()
+test('a capped channel resumes a cooling key by its fingerprint', async () => {
+  const post = renderCappedChannel()
+  const user = userEvent.setup()
 
-  renderManageDialog()
-
-  const row = await screen.findByRole('row', { name: /Card 1234/ })
-  expect(within(row).getByText('sk-ant-…f3c9')).toBeInTheDocument()
-  expect(within(row).getByText('Cooling down')).toBeInTheDocument()
-  // The suite's i18next escapes interpolated values; the app does not.
-  expect(within(row).getByText(/^Resumes 12\S+5$/)).toBeInTheDocument()
-  const usageColumn = screen
-    .getAllByRole('columnheader')
-    .findIndex((header) => header.textContent === 'This period')
-  expect(usageColumn).toBeGreaterThan(-1)
-  expect(within(row).getAllByRole('cell')[usageColumn]).toHaveTextContent(
-    /\$9\.2 \/ \$10\s*92%/
-  )
   expect(
-    within(row).queryByRole('button', { name: 'Enable' })
-  ).not.toBeInTheDocument()
-})
-
-test('Resume now on a cooling key asks first and warns it may cool down again', async () => {
-  const post = mockCoolingChannel()
-  const user = userEvent.setup()
-
-  renderManageDialog()
-
-  const row = await screen.findByRole('row', { name: /Card 1234/ })
-  await user.click(within(row).getByRole('button', { name: 'Open menu' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Resume now' }))
-
-  const confirm = await screen.findByRole('alertdialog', {
-    name: 'Resume now?',
-  })
-  expect(confirm).toHaveTextContent(/cools down again on its next request/)
-  expect(post).not.toHaveBeenCalledWith(
-    expect.stringContaining('/resume'),
-    expect.anything(),
-    expect.anything()
-  )
-})
-
-test('Resume all cooling asks first, then resumes every cooling key of the channel', async () => {
-  const post = mockCoolingChannel()
-  const user = userEvent.setup()
-
-  renderManageDialog()
-
-  await user.click(
-    await screen.findByRole('button', { name: 'Resume all cooling' })
-  )
-  const confirm = await screen.findByRole('alertdialog')
-  expect(confirm).toHaveTextContent(/Every cooling key works again/)
-  await user.click(within(confirm).getByRole('button', { name: 'Continue' }))
+    await screen.findByRole('columnheader', { name: 'This period' })
+  ).toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Resume all cooling' })
+  ).toBeInTheDocument()
+  const row = screen.getByRole('row', { name: /^#2\s/ })
+  expect(within(row).getByText('Cooling down')).toBeInTheDocument()
+  await user.click(within(row).getByRole('button', { name: 'Resume now' }))
+  await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
-      '/api/channel/7/keys/resume_all',
-      {},
+      '/api/channel/7/keys/resume',
+      { fingerprint: 'fp-1' },
       expect.anything()
     )
   )
 })
 
-test('a channel without the quota cap has no usage column and no resume-all button', async () => {
-  vi.spyOn(api, 'post').mockResolvedValue(
-    keyStatusResponse([{ index: 0, status: 1 }])
+test('a key amount left empty follows the channel again', async () => {
+  const post = renderCappedChannel()
+  const user = userEvent.setup()
+
+  await screen.findByRole('columnheader', { name: 'This period' })
+  const row = screen.getByRole('row', { name: /^#1\s/ })
+  await user.click(within(row).getByRole('button', { name: 'Set amount' }))
+  await user.click(await screen.findByRole('button', { name: 'Save' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/7/keys/meta',
+      {
+        fingerprint: 'fp-0',
+        name: '',
+        quota_mode: 'inherit',
+        monthly_quota: undefined,
+      },
+      expect.anything()
+    )
   )
-
-  renderManageDialog()
-
-  await screen.findByRole('row', { name: /^#1\s/ })
-  expect(
-    screen.queryByRole('columnheader', { name: 'This period' })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Resume all cooling' })
-  ).not.toBeInTheDocument()
 })

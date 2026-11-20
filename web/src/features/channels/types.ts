@@ -70,13 +70,10 @@ export const keyQuotaSummarySchema = z.object({
   percent: z.number().nullish(),
   available_keys: z.number().default(0),
   paused_keys: z.number().default(0),
-  total_keys: z.number().default(0),
   next_reset_at: z.number().nullish(),
   warn_percent: z.number().nullish(),
   stop_percent: z.number().nullish(),
 })
-
-export type KeyQuotaSummary = z.infer<typeof keyQuotaSummarySchema>
 
 export const channelSchema = z.object({
   id: z.number(),
@@ -167,65 +164,33 @@ export interface ChannelOtherSettings {
   advanced_custom?: AdvancedCustomConfig
   /** The values of the bound plugin's channel settings (type 61). */
   plugin_config?: Record<string, unknown>
-  /** Monthly quota cap; the default for every key of a multi-key channel. */
-  key_quota?: KeyQuotaConfig
 }
-
-// ============================================================================
-// Key Quota Types
-// ============================================================================
 
 export interface KeyQuotaConfig {
   enabled: boolean
-  /** Quota units (quotaPerUnit equals 1 USD). */
   monthly_quota: number
-  /** 1-31; a shorter month uses its last day. */
   reset_day: number
-  /** 0-23, server local time. */
   reset_hour: number
   stop_percent: number
   warn_percent: number
 }
 
-export type KeyQuotaMode = 'inherit' | 'custom' | 'none'
-
 export interface ChannelKeyRow {
   index: number
   fingerprint: string
-  preview: string
   name: string
-  status: number // 1 enabled, 2 manual disabled, 3 auto disabled, 4 cooling down
-  disabled_reason?: string
-  quota_mode: KeyQuotaMode
+  status: number
+  quota_mode: 'inherit' | 'custom' | 'none'
   effective_quota: KeyQuotaConfig | null
-  /** The key's own amount, kept while the channel cap is off; 0 when it follows the channel. */
-  custom_quota?: number
   used_quota: number
-  request_count: number
-  period_start?: number
-  next_reset_at?: number | null
-  paused_at?: number | null
   percent: number | null
+  next_reset_at: number
 }
 
 export interface ChannelKeysData {
   is_multi_key: boolean
   quota: KeyQuotaConfig | null
   keys: ChannelKeyRow[]
-}
-
-export interface ChannelKeysResponse {
-  success: boolean
-  message?: string
-  data?: ChannelKeysData
-}
-
-export interface SaveKeyMetaParams {
-  fingerprint: string
-  name: string
-  quota_mode: 'inherit' | 'custom'
-  /** Required when quota_mode is custom. */
-  monthly_quota?: number
 }
 
 export interface AdvancedCustomConfig {
@@ -345,7 +310,7 @@ export interface CopyChannelResponse {
 
 export interface KeyStatus {
   index: number
-  status: number // 1: enabled, 2: manual disabled, 3: auto disabled, 4: quota paused
+  status: number // 1: enabled, 2: manual disabled, 3: auto disabled, 4: cooling down
   disabled_time?: number
   reason?: string
   key_preview?: string
@@ -358,7 +323,9 @@ export type MultiKeyConfirmAction = {
     | 'delete'
     | 'enable-all'
     | 'disable-all'
+    | 'resume'
     | 'resume-all'
+    | 'reset-usage'
     | 'delete-disabled'
   keyIndex?: number
 }

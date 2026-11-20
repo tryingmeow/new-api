@@ -24,11 +24,10 @@ import { GroupBadge } from '@/components/group-badge'
 import { StatusBadgeTypeContext } from '@/components/status-badge'
 
 import { CHANNEL_STATUS } from '../constants'
-import { isTagAggregateRow, parseGroupsList } from '../lib'
+import { isMultiKeyChannel, isTagAggregateRow, parseGroupsList } from '../lib'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
-import { KeyQuotaSummaryBar } from './key-quota/key-quota-summary'
 
 const SENSITIVE_MASK = '••••'
 
@@ -80,11 +79,15 @@ function ChannelCardComponent({
 
   // In card view the enable/disable state is already conveyed by the inline
   // power toggle, so the plain "Enabled"/"Disabled" badge is redundant. Keep
-  // only the informative states (e.g. auto-disabled, unknown) and tag rows.
+  // only the informative states (e.g. auto-disabled, unknown, key counts under
+  // a usage cap) and tag rows.
+  const keyQuota = row.original.key_quota_summary
   const showStatusBadge =
     isTagRow ||
     (row.original.status !== CHANNEL_STATUS.ENABLED &&
-      row.original.status !== CHANNEL_STATUS.MANUAL_DISABLED)
+      row.original.status !== CHANNEL_STATUS.MANUAL_DISABLED) ||
+    (isMultiKeyChannel(row.original) &&
+      Boolean(keyQuota?.enabled || keyQuota?.paused_keys))
 
   return (
     <ChannelRowActionsLayoutContext.Provider value='card'>
@@ -156,15 +159,6 @@ function ChannelCardComponent({
             </dl>
           </div>
         </StatusBadgeTypeContext.Provider>
-
-        {!isTagRow && (
-          <KeyQuotaSummaryBar
-            channel={row.original}
-            masked={!sensitiveVisible}
-            showSymbol={false}
-            className='text-sm'
-          />
-        )}
 
         {/* Groups retain their compact, full-width footer. */}
         <div className='min-w-0'>

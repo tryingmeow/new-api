@@ -52,7 +52,7 @@ import {
   formatQuotaWithCurrency,
   getCurrencyLabel,
 } from '@/lib/currency'
-import { formatTimestampToDate } from '@/lib/format'
+import { formatQuota, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   createServerError,
@@ -94,6 +94,7 @@ import {
   formatChannelBalanceSummary,
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
+import { getKeyQuotaVariant } from '../lib/key-quota'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
@@ -107,7 +108,6 @@ import {
   CodexUsageDialog,
   type CodexUsageDialogData,
 } from './dialogs/codex-usage-dialog'
-import { KeyQuotaSummaryBar } from './key-quota/key-quota-summary'
 import { NumericSpinnerInput } from './numeric-spinner-input'
 
 function parseIonetMeta(otherInfo: string | null | undefined): null | {
@@ -346,26 +346,6 @@ function TagWeightCell({ channel }: { channel: TagRow }) {
 const MAX_INLINE_BALANCE_CHARS = 8
 const SENSITIVE_MASK = '••••'
 
-/** Used/remaining, with this period's quota cap bar below when one is set. */
-function BalanceWithQuotaCell(props: { channel: Channel }) {
-  const { sensitiveVisible } = useChannels()
-  const layout = useContext(ChannelRowActionsLayoutContext)
-  // The card shows the quota on its own row.
-  if (layout === 'card' || isTagAggregateRow(props.channel)) {
-    return <BalanceCell channel={props.channel} />
-  }
-  return (
-    <div className='flex flex-col gap-1'>
-      <BalanceCell channel={props.channel} />
-      <KeyQuotaSummaryBar
-        channel={props.channel}
-        masked={!sensitiveVisible}
-        className='text-xs'
-      />
-    </div>
-  )
-}
-
 /**
  * Balance cell component with click to update
  */
@@ -594,10 +574,11 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     />
   )
   const balanceQueryHint = balanceClickable && channel.type !== 57
+  const keyQuota = channel.key_quota_summary
 
   return (
     <TooltipProvider>
-      <div className='-ml-1.5 flex items-center gap-1'>
+      <div className='-ml-1.5 flex flex-wrap items-center gap-1'>
         <Tooltip>
           <TooltipTrigger
             render={
@@ -644,6 +625,38 @@ export function BalanceCell({ channel }: { channel: Channel }) {
             {balanceQueryHint && <p>{t('Click to update balance')}</p>}
           </TooltipContent>
         </Tooltip>
+        {keyQuota?.enabled && !isMultiKeyChannel(channel) && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <StatusBadge
+                  label={t('This month: {{used}} / {{limit}}', {
+                    used: sensitiveVisible
+                      ? formatQuota(keyQuota.used_quota)
+                      : SENSITIVE_MASK,
+                    limit: sensitiveVisible
+                      ? formatQuota(keyQuota.limit_quota)
+                      : SENSITIVE_MASK,
+                  })}
+                  variant={getKeyQuotaVariant(
+                    keyQuota.percent,
+                    keyQuota.warn_percent,
+                    keyQuota.stop_percent
+                  )}
+                  size='sm'
+                  copyable={false}
+                  showDot={false}
+                  className='cursor-help'
+                />
+              }
+            />
+            <TooltipContent>
+              {t('Next refresh: {{time}}', {
+                time: formatTimestampToDate(keyQuota.next_reset_at ?? 0),
+              })}
+            </TooltipContent>
+          </Tooltip>
+        )}
       </div>
 
       <CodexUsageDialog
@@ -1061,13 +1074,28 @@ export function useChannelsColumns(
             ? Object.keys(channel.channel_info.multi_key_status_list).length
             : 0
           const enabledCount = Math.max(0, keySize - disabledCount)
-          const label =
-            isMultiKey && keySize > 0
-              ? `${t(config.label)} (${enabledCount}/${keySize})`
-              : t(config.label)
+          const coolingCount = Object.values(
+            channel.channel_info?.multi_key_status_list ?? {}
+          ).filter(
+            (keyStatus) => keyStatus === CHANNEL_STATUS.QUOTA_PAUSED
+          ).length
+          const keyQuota = channel.key_quota_summary
+          let label = t(config.label)
+          if (isMultiKey && (keyQuota?.enabled || coolingCount > 0)) {
+            label = `${label} (${t('{{available}} available, {{cooling}} cooling', { available: enabledCount, cooling: coolingCount })})`
+          } else if (isMultiKey && keySize > 0) {
+            label = `${label} (${enabledCount}/${keySize})`
+          }
+          const nextRefresh =
+            status === CHANNEL_STATUS.QUOTA_PAUSED && keyQuota?.next_reset_at
+              ? formatTimestampToDate(keyQuota.next_reset_at)
+              : ''
 
-          // Auto-disabled: show reason and time tooltip
-          if (status === 3) {
+          // Auto-disabled or cooling down: show reason and time tooltip
+          if (
+            status === CHANNEL_STATUS.AUTO_DISABLED ||
+            status === CHANNEL_STATUS.QUOTA_PAUSED
+          ) {
             let statusReason = ''
             let statusTime = ''
             try {
@@ -1084,7 +1112,7 @@ export function useChannelsColumns(
               /* empty */
             }
 
-            if (statusReason || statusTime) {
+            if (statusReason || statusTime || nextRefresh) {
               return (
                 <TooltipProvider delay={100}>
                   <Tooltip>
@@ -1107,6 +1135,13 @@ export function useChannelsColumns(
                         {statusTime && (
                           <div>
                             {t('Time:')} {statusTime}
+                          </div>
+                        )}
+                        {nextRefresh && (
+                          <div>
+                            {t('Next refresh: {{time}}', {
+                              time: nextRefresh,
+                            })}
                           </div>
                         )}
                       </div>
@@ -1136,9 +1171,6 @@ export function useChannelsColumns(
           }
           if (value.includes('disabled')) {
             return status !== 1
-          }
-          if (value.includes(String(CHANNEL_STATUS.QUOTA_PAUSED))) {
-            return status === CHANNEL_STATUS.QUOTA_PAUSED
           }
           return false
         },
@@ -1252,7 +1284,7 @@ export function useChannelsColumns(
       {
         accessorKey: 'balance',
         header: t('Used / Remaining'),
-        cell: ({ row }) => <BalanceWithQuotaCell channel={row.original} />,
+        cell: ({ row }) => <BalanceCell channel={row.original} />,
         size: 180,
       },
 

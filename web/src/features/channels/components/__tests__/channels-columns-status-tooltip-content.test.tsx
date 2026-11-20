@@ -75,3 +75,35 @@ test('keeps the long string inside the status tooltip is wrapped when show', asy
     'wrap-anywhere'
   )
 })
+
+test('a multi-key channel with a usage cap counts its cooling keys', () => {
+  const channelItem = channelSchema.parse({
+    id: 2,
+    type: 1,
+    key: '',
+    name: 'Multi',
+    status: 1,
+    created_time: 1,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    channel_info: {
+      is_multi_key: true,
+      multi_key_size: 3,
+      multi_key_status_list: { 1: 4, 2: 2 },
+    },
+    key_quota_summary: { enabled: true },
+  })
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <ExampleAutoDisabledStatusCell channel={channelItem} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+
+  expect(
+    screen.getByText('Enabled (1 available, 1 cooling)')
+  ).toBeInTheDocument()
+})

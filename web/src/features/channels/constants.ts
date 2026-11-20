@@ -243,7 +243,6 @@ export const CHANNEL_STATUS_LABELS = {
   [CHANNEL_STATUS.QUOTA_PAUSED]: 'Cooling down',
 } as const
 
-/** `4` is sent as is: the list API filters cooling-down channels by status 4. */
 export const CHANNEL_STATUS_OPTIONS = [
   { value: 'all', label: 'All Status' },
   { value: 'enabled', label: 'Enabled' },
@@ -269,7 +268,7 @@ export const CHANNEL_STATUS_CONFIG = {
     label: 'Auto Disabled',
   },
   [CHANNEL_STATUS.QUOTA_PAUSED]: {
-    variant: 'amber' as const,
+    variant: 'warning' as const,
     label: 'Cooling down',
   },
 }
@@ -306,7 +305,7 @@ export const MULTI_KEY_STATUS_CONFIG = {
     label: 'Auto Disabled',
   },
   [MULTI_KEY_STATUS.QUOTA_PAUSED]: {
-    variant: 'amber' as const,
+    variant: 'warning' as const,
     label: 'Cooling down',
   },
 }
@@ -350,8 +349,9 @@ export const MULTI_KEY_CONFIRM_MESSAGES = {
   DISABLE_ALL: 'Are you sure you want to disable all enabled keys?',
   DELETE_DISABLED:
     'Are you sure you want to delete all auto-disabled keys? This action cannot be undone.',
-  RESUME_ALL:
-    'Every cooling key works again before the refresh. A key still over the stop line cools down again on its next request.',
+  RESUME: 'Resume this key now?',
+  RESUME_ALL: 'Resume all cooling keys now?',
+  RESET_USAGE: "Clear this key's usage for this period?",
 } as const
 
 // ============================================================================

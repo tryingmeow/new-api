@@ -39,7 +39,6 @@ import type {
   Channel,
   ChannelBalanceResponse,
   ChannelKeysData,
-  ChannelKeysResponse,
   ChannelOpsResponse,
   ChannelTestResponse,
   CopyChannelParams,
@@ -50,7 +49,6 @@ import type {
   GetChannelsResponse,
   MultiKeyManageParams,
   MultiKeyStatusResponse,
-  SaveKeyMetaParams,
   SearchChannelsParams,
   SearchChannelsResponse,
   TagOperationParams,
@@ -545,71 +543,60 @@ export async function getPluginCredentials(
 // Key Quota
 // ============================================================================
 
-/** Keys of a channel (single-key channels return one row) with usage this period. */
+type ChannelKeysResponse = {
+  success: boolean
+  message?: string
+  data: ChannelKeysData
+}
+
+/** The keys of a channel with their usage this period. */
 export async function getChannelKeys(
   channelId: number
 ): Promise<ChannelKeysData> {
   const res = await api.get<ChannelKeysResponse>(
     `/api/channel/${channelId}/keys`,
-    { disableDuplicate: true }
+    channelActionConfig()
   )
-  const data = requireServerSuccess(res.data).data
-  return {
-    is_multi_key: data?.is_multi_key === true,
-    quota: data?.quota ?? null,
-    keys: data?.keys ?? [],
+  return requireServerSuccess(res.data).data
+}
+
+async function postChannelKeyAction(
+  channelId: number,
+  action: 'meta' | 'reset_usage' | 'resume' | 'resume_all',
+  body: object = {}
+): Promise<ChannelKeysResponse> {
+  const res = await api.post<ChannelKeysResponse>(
+    `/api/channel/${channelId}/keys/${action}`,
+    body,
+    channelActionConfig()
+  )
+  return res.data
+}
+
+/** Gives a key its own amount, or lets it follow the channel. */
+export function saveChannelKeyMeta(
+  channelId: number,
+  meta: {
+    fingerprint: string
+    name: string
+    quota_mode: 'inherit' | 'custom'
+    monthly_quota?: number
   }
+) {
+  return postChannelKeyAction(channelId, 'meta', meta)
 }
 
-/** Save a key's name and quota mode. */
-export async function saveChannelKeyMeta(
-  channelId: number,
-  params: SaveKeyMetaParams
-): Promise<{ success: boolean; message?: string }> {
-  const res = await api.post(
-    `/api/channel/${channelId}/keys/meta`,
-    params,
-    channelActionConfig()
-  )
-  return res.data
+/** Clears a key's usage this period and resumes it. */
+export function resetChannelKeyUsage(channelId: number, fingerprint: string) {
+  return postChannelKeyAction(channelId, 'reset_usage', { fingerprint })
 }
 
-/** Set this period's usage of a key to zero; a quota-paused key resumes. */
-export async function resetChannelKeyUsage(
-  channelId: number,
-  fingerprint: string
-): Promise<{ success: boolean; message?: string }> {
-  const res = await api.post(
-    `/api/channel/${channelId}/keys/reset_usage`,
-    { fingerprint },
-    channelActionConfig()
-  )
-  return res.data
+export function resumeChannelKey(channelId: number, fingerprint: string) {
+  return postChannelKeyAction(channelId, 'resume', { fingerprint })
 }
 
-/** Resume a quota-paused key now; usage stays as it is. */
-export async function resumeChannelKey(
-  channelId: number,
-  fingerprint: string
-): Promise<{ success: boolean; message?: string }> {
-  const res = await api.post(
-    `/api/channel/${channelId}/keys/resume`,
-    { fingerprint },
-    channelActionConfig()
-  )
-  return res.data
-}
-
-/** Resume every quota-paused key of a channel now; usage stays as it is. */
-export async function resumeChannelPausedKeys(
-  channelId: number
-): Promise<{ success: boolean; message?: string }> {
-  const res = await api.post(
-    `/api/channel/${channelId}/keys/resume_all`,
-    {},
-    channelActionConfig()
-  )
-  return res.data
+export function resumeChannelCoolingKeys(channelId: number) {
+  return postChannelKeyAction(channelId, 'resume_all')
 }
 
 // ============================================================================

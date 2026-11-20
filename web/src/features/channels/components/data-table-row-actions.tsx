@@ -33,7 +33,8 @@ import {
   Trash2,
   RefreshCw,
   Loader2,
-  ChartColumn,
+  Eraser,
+  Play,
 } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -60,11 +61,14 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
-import { createServerError, getServerMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { resumeChannelPausedKeys } from '../api'
-import { CHANNEL_STATUS, MULTI_KEY_CONFIRM_MESSAGES } from '../constants'
+import {
+  getChannelKeys,
+  resetChannelKeyUsage,
+  resumeChannelCoolingKeys,
+} from '../api'
+import { CHANNEL_STATUS } from '../constants'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -97,14 +101,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
-  const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false)
-  const [isResuming, setIsResuming] = useState(false)
+  const [quotaAction, setQuotaAction] = useState<'reset-usage' | 'resume'>()
+  const [isQuotaActing, setIsQuotaActing] = useState(false)
 
   const isEnabled = isChannelEnabled(channel)
-  // A quota-paused channel resumes through the quota endpoint, behind the
-  // same warning as "Resume now", instead of a plain enable.
-  const isQuotaPaused = channel.status === CHANNEL_STATUS.QUOTA_PAUSED
   const isMultiKey = isMultiKeyChannel(channel)
+  const canClearUsage =
+    !isMultiKey && channel.key_quota_summary?.enabled === true
+  const isCooling = channel.status === CHANNEL_STATUS.QUOTA_PAUSED
   const canEditSensitive = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
@@ -158,19 +162,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     setOpen('multi-key-manage')
   }
 
-  const handleKeyUsage = () => {
-    setCurrentRow(channel)
-    setOpen('key-usage')
-  }
-
   const handleToggleStatus = async (
     e?: React.MouseEvent<HTMLButtonElement>
   ) => {
     e?.stopPropagation()
-    if (isQuotaPaused) {
-      setResumeConfirmOpen(true)
-      return
-    }
     setIsTogglingStatus(true)
     try {
       await handleToggleChannelStatus(channel.id, channel.status, queryClient)
@@ -179,26 +174,32 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     }
   }
 
-  const handleResumeConfirm = async () => {
-    setIsResuming(true)
+  const handleQuotaAction = async () => {
+    setIsQuotaActing(true)
     try {
-      const res = await resumeChannelPausedKeys(channel.id)
-      if (!res.success) throw createServerError(res, t('Operation failed'))
-      toast.success(getServerMessage(res) || t('Operation successful'))
-      queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-      setResumeConfirmOpen(false)
-    } catch (error) {
+      let response
+      if (quotaAction === 'resume') {
+        response = await resumeChannelCoolingKeys(channel.id)
+      } else {
+        const { keys } = await getChannelKeys(channel.id)
+        response = await resetChannelKeyUsage(channel.id, keys[0].fingerprint)
+      }
+      if (response.success) {
+        toast.success(t('Operation successful'))
+        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      } else {
+        handleServerError(response, t('Operation failed'))
+      }
+    } catch (error: unknown) {
       handleServerError(error, t('Operation failed'))
     } finally {
-      setIsResuming(false)
+      setIsQuotaActing(false)
+      setQuotaAction(undefined)
     }
   }
 
-  let statusLabel = isEnabled ? t('Disable') : t('Enable')
-  if (isQuotaPaused) statusLabel = t('Resume now')
-
   let statusIcon = <Power className='size-4' />
-  if (isTogglingStatus || isResuming) {
+  if (isTogglingStatus) {
     statusIcon = <Loader2 className='size-4 animate-spin' />
   } else if (isEnabled) {
     statusIcon = <PowerOff className='size-4' />
@@ -276,8 +277,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               variant='ghost'
               size='icon-sm'
               onClick={handleToggleStatus}
-              disabled={isTogglingStatus || isResuming}
-              aria-label={statusLabel}
+              disabled={isTogglingStatus}
+              aria-label={isEnabled ? t('Disable') : t('Enable')}
               className={
                 isEnabled
                   ? 'text-destructive hover:text-destructive'
@@ -288,7 +289,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         >
           {statusIcon}
         </TooltipTrigger>
-        <TooltipContent>{statusLabel}</TooltipContent>
+        <TooltipContent>
+          {isEnabled ? t('Disable') : t('Enable')}
+        </TooltipContent>
       </Tooltip>
 
       <DropdownMenu>
@@ -389,12 +392,20 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuItem>
           )}
 
-          {/* Quota usage of a single-key channel; multi-key ones use Manage Keys */}
-          {!isMultiKey && channel.key_quota_summary?.enabled && (
-            <DropdownMenuItem onClick={handleKeyUsage}>
-              {t('Usage')}
+          {canClearUsage && (
+            <DropdownMenuItem onClick={() => setQuotaAction('reset-usage')}>
+              {t('Clear usage')}
               <DropdownMenuShortcut>
-                <ChartColumn size={16} />
+                <Eraser size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+
+          {isCooling && (
+            <DropdownMenuItem onClick={() => setQuotaAction('resume')}>
+              {t('Resume now')}
+              <DropdownMenuShortcut>
+                <Play size={16} />
               </DropdownMenuShortcut>
             </DropdownMenuItem>
           )}
@@ -437,20 +448,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       />
 
       <ConfirmDialog
-        open={resumeConfirmOpen}
-        onOpenChange={setResumeConfirmOpen}
-        title={t('Resume now?')}
+        open={quotaAction !== undefined}
+        onOpenChange={(open) => !open && setQuotaAction(undefined)}
+        title={t('Confirm Action')}
         desc={
-          isMultiKey
-            ? t(MULTI_KEY_CONFIRM_MESSAGES.RESUME_ALL)
-            : t(
-                'The key works again before the refresh. If it is still over the stop line, it cools down again on its next request.'
-              )
+          quotaAction === 'resume'
+            ? t('Resume this channel now?')
+            : t("Clear this month's usage?")
         }
-        confirmText={t('Resume now')}
-        destructive
-        isLoading={isResuming}
-        handleConfirm={handleResumeConfirm}
+        isLoading={isQuotaActing}
+        handleConfirm={handleQuotaAction}
       />
     </div>
   )
