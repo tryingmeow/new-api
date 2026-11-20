@@ -445,15 +445,17 @@ export const channelFormSchema = z
     }
 
     const keyQuota = data.key_quota
-    if (keyQuota?.enabled && !(keyQuota.amount > 0)) {
+    if (keyQuota?.enabled && keyQuota.amount < 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['key_quota', 'amount'],
-        message: 'Must be greater than 0',
+        message: 'Quota value cannot be negative',
       })
     }
+    // The lines only apply to an amount.
     if (
       keyQuota?.enabled &&
+      keyQuota.amount > 0 &&
       !(
         keyQuota.warn_percent >= 1 &&
         keyQuota.warn_percent < keyQuota.stop_percent &&

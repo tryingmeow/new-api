@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/bytedance/gopkg/util/gopool"
 )
 
@@ -34,7 +35,9 @@ type ChannelKeyRow struct {
 	QuotaMode      string                 `json:"quota_mode"`
 	EffectiveQuota *kitdto.KeyQuotaConfig `json:"effective_quota"`
 	// CustomQuota is the key's own amount, kept while the channel cap is off.
-	CustomQuota  int64    `json:"custom_quota"`
+	CustomQuota int64 `json:"custom_quota"`
+	// ResetDay is the key's own reset day, 0 when it follows the channel.
+	ResetDay     int      `json:"reset_day"`
 	UsedQuota    int64    `json:"used_quota"`
 	RequestCount int64    `json:"request_count"`
 	PeriodStart  int64    `json:"period_start"`
@@ -76,25 +79,23 @@ func BuildChannelKeyRows(channel *model.Channel, rows []model.ChannelKeyUsage, n
 			Status:         channel.KeyQuotaStatus(i),
 			QuotaMode:      mode,
 			EffectiveQuota: cfg,
+			ResetDay:       meta.ResetDay,
 		}
 		if meta.QuotaMode == model.KeyQuotaModeCustom {
 			row.CustomQuota = meta.MonthlyQuota
 		}
-		if channel.ChannelInfo.IsMultiKey {
-			row.DisabledReason = channel.ChannelInfo.MultiKeyDisabledReason[i]
-		} else if row.Status != common.ChannelStatusEnabled {
-			row.DisabledReason, _ = channel.GetOtherInfo()["status_reason"].(string)
-		}
-		if row.Status == common.ChannelStatusEnabled {
-			row.DisabledReason = ""
+		if row.Status != common.ChannelStatusEnabled {
+			row.DisabledReason = channel.KeyStatusReason(i)
 		}
 		if cfg != nil {
 			start := model.QuotaPeriodStart(*cfg, now)
 			usage := findKeyUsage(rows, fingerprint, start.Unix())
-			percent := keyQuotaPercent(*cfg, usage.UsedQuota)
 			row.UsedQuota, row.RequestCount, row.PausedAt = usage.UsedQuota, usage.RequestCount, usage.PausedAt
 			row.PeriodStart, row.NextResetAt = start.Unix(), model.QuotaNextReset(*cfg, start).Unix()
-			row.Percent = &percent
+			if cfg.MonthlyQuota > 0 {
+				percent := keyQuotaPercent(*cfg, usage.UsedQuota)
+				row.Percent = &percent
+			}
 		}
 		result = append(result, row)
 	}
@@ -103,9 +104,11 @@ func BuildChannelKeyRows(channel *model.Channel, rows []model.ChannelKeyUsage, n
 
 // BuildKeyQuotaSummary aggregates the key rows of a channel for the channel
 // list. Usage and limit add up the usable keys only, so disabled keys neither
-// use nor add capacity.
+// use nor add capacity; the percent compares the limit with the usage of the
+// keys that have an amount.
 func BuildKeyQuotaSummary(keyRows []ChannelKeyRow) *model.KeyQuotaSummary {
 	summary := &model.KeyQuotaSummary{}
+	var cappedUsed int64
 	for _, row := range keyRows {
 		switch row.Status {
 		case common.ChannelStatusEnabled:
@@ -121,14 +124,17 @@ func BuildKeyQuotaSummary(keyRows []ChannelKeyRow) *model.KeyQuotaSummary {
 		summary.Enabled = true
 		summary.TotalKeys++
 		summary.UsedQuota += row.UsedQuota
-		summary.LimitQuota += row.EffectiveQuota.MonthlyQuota
+		if row.EffectiveQuota.MonthlyQuota > 0 {
+			cappedUsed += row.UsedQuota
+			summary.LimitQuota += row.EffectiveQuota.MonthlyQuota
+		}
 		summary.WarnPercent, summary.StopPercent = row.EffectiveQuota.WarnPercent, row.EffectiveQuota.StopPercent
 		if summary.NextResetAt == 0 || row.NextResetAt < summary.NextResetAt {
 			summary.NextResetAt = row.NextResetAt
 		}
 	}
 	if summary.LimitQuota > 0 {
-		summary.Percent = keyQuotaPercent(kitdto.KeyQuotaConfig{MonthlyQuota: summary.LimitQuota}, summary.UsedQuota)
+		summary.Percent = keyQuotaPercent(kitdto.KeyQuotaConfig{MonthlyQuota: summary.LimitQuota}, cappedUsed)
 	}
 	return summary
 }
@@ -153,8 +159,9 @@ func notifyKeyQuota(channel *model.Channel, key string, event string, subject st
 
 // Pause reasons are stored on the key and translated by the web console.
 const (
-	keyQuotaReasonStopLine     = "Usage reached the stop line"
-	keyQuotaReasonRecordFailed = "Usage could not be recorded"
+	keyQuotaReasonStopLine          = "Usage reached the stop line"
+	keyQuotaReasonRecordFailed      = "Usage could not be recorded"
+	keyQuotaReasonUpstreamExhausted = "Upstream quota exhausted"
 )
 
 func formatKeyQuota(quota int64) string {
@@ -225,6 +232,61 @@ func checkChannelKeyQuota(channel *model.Channel, key string, cfg kitdto.KeyQuot
 	}
 }
 
+// upstreamExhaustedQuotaChannel returns the channel when err says the
+// upstream quota or credit of its key ran out and the channel caps its keys,
+// nil otherwise. Such a key cools down until its next reset instead of
+// disabling the channel or the key.
+func upstreamExhaustedQuotaChannel(channelID int, err *types.NewAPIError) *model.Channel {
+	if !isUpstreamQuotaExhausted(err) {
+		return nil
+	}
+	channel, cacheErr := model.CacheGetChannel(channelID)
+	if cacheErr != nil || channel == nil {
+		return nil
+	}
+	if cfg := channel.ChannelKeyQuota(); cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	return channel
+}
+
+// coolChannelKeyOnUpstreamExhaustion cools the key that failed with an
+// upstream quota or credit exhaustion on a channel that caps its keys. The
+// key stays paused until its own next reset, and the per-minute resumer
+// leaves it alone until then. It reports whether the channel caps its keys,
+// in which case the error must not disable the channel or the key.
+func coolChannelKeyOnUpstreamExhaustion(channelError types.ChannelError, err *types.NewAPIError) bool {
+	channel := upstreamExhaustedQuotaChannel(channelError.ChannelId, err)
+	if channel == nil {
+		return false
+	}
+	key := channelError.UsingKey
+	if !channel.ChannelInfo.IsMultiKey {
+		key = channel.Key
+	}
+	fingerprint := model.KeyFingerprint(key)
+	_, cfg := channel.EffectiveKeyQuota(fingerprint)
+	if cfg == nil {
+		return false
+	}
+	// The paused flag of the period is what keeps the resumer away, so it is
+	// set before the key is paused.
+	periodStart := model.QuotaPeriodStart(*cfg, time.Now()).Unix()
+	if _, err := model.MarkChannelKeyUsage(channel.Id, fingerprint, periodStart, "paused_at"); err != nil {
+		common.SysError(common.LogText("failed to record channel key pause: channel_id=%d, key=%s, error=%v", channel.Id, fingerprint, err))
+	}
+	changed, pauseErr := model.SetChannelKeyQuotaPaused(channel.Id, fingerprint, true, keyQuotaReasonUpstreamExhausted)
+	if pauseErr != nil {
+		common.SysError(common.LogText("failed to pause channel key: channel_id=%d, key=%s, error=%v", channel.Id, fingerprint, pauseErr))
+		return true
+	}
+	if changed {
+		common.SysLog(common.LogText("channel key paused by upstream quota exhaustion: channel_id=%d, key=%s", channel.Id, fingerprint))
+		notifyKeyQuota(channel, key, "paused", i18n.MsgChannelKeyQuotaPausedSubject, i18n.MsgChannelKeyQuotaUpstreamExhaustedContent, map[string]any{})
+	}
+	return true
+}
+
 // RecordTaskChannelKeyUsage adjusts the key ledger for a later settlement of
 // an async task. The key is the one the task kept, or the channel key of a
 // single-key channel; a multi-key channel task without its key is skipped.
@@ -281,7 +343,9 @@ func ResumeChannelPausedKeys(channel *model.Channel) (int, error) {
 
 // ResumeChannelKeysBelowQuota enables every quota-paused key whose current
 // period usage is below its stop line, or that no quota applies to any more.
-// It reads only stored state, so it is safe to run after a restart.
+// A key paused for upstream exhaustion waits for its next period, whose
+// ledger row has not been paused yet. It reads only stored state, so it is
+// safe to run after a restart.
 func ResumeChannelKeysBelowQuota(now time.Time) error {
 	var channels []*model.Channel
 	if err := model.DB.Find(&channels).Error; err != nil {
@@ -303,6 +367,9 @@ func ResumeChannelKeysBelowQuota(now time.Time) error {
 					continue
 				}
 				if model.KeyQuotaStopReached(*cfg, usage.UsedQuota) {
+					continue
+				}
+				if usage.PausedAt != 0 && channel.KeyStatusReason(i) == keyQuotaReasonUpstreamExhausted {
 					continue
 				}
 			}

@@ -154,7 +154,8 @@ type ChannelOtherSettings struct {
 
 // KeyQuotaConfig is a monthly usage cap of an upstream key, counted in quota
 // units. A period starts on ResetDay (clamped to the month's last day) at
-// ResetHour, server local time.
+// ResetHour, server local time. A MonthlyQuota of 0 caps no amount: usage is
+// still counted per period.
 type KeyQuotaConfig struct {
 	Enabled      bool  `json:"enabled"`
 	MonthlyQuota int64 `json:"monthly_quota"`
@@ -190,8 +191,8 @@ func (c *KeyQuotaConfig) Validate() error {
 		return nil
 	}
 	n := c.Normalized()
-	if n.MonthlyQuota <= 0 {
-		return fmt.Errorf("key_quota.monthly_quota must be greater than 0")
+	if n.MonthlyQuota < 0 {
+		return fmt.Errorf("key_quota.monthly_quota must not be negative")
 	}
 	if n.ResetDay < 1 || n.ResetDay > 31 {
 		return fmt.Errorf("key_quota.reset_day must be between 1 and 31")

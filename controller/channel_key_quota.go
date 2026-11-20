@@ -19,6 +19,7 @@ type channelKeyRequest struct {
 	Name         string `json:"name"`
 	QuotaMode    string `json:"quota_mode"`
 	MonthlyQuota int64  `json:"monthly_quota"`
+	ResetDay     int    `json:"reset_day"`
 }
 
 // attachKeyQuotaSummaries sets the current-period key quota summary of every
@@ -140,7 +141,8 @@ func GetChannelKeys(c *gin.Context) {
 	common.ApiSuccess(c, payload)
 }
 
-// UpdateChannelKeyMeta saves the name and quota amount of one key.
+// UpdateChannelKeyMeta saves the name, quota amount and reset day of one
+// key; a reset day of 0 follows the channel.
 func UpdateChannelKeyMeta(c *gin.Context) {
 	channel, ok := loadChannelWithKeys(c)
 	if !ok {
@@ -150,9 +152,13 @@ func UpdateChannelKeyMeta(c *gin.Context) {
 	if !ok {
 		return
 	}
-	meta := model.KeyMeta{Name: strings.TrimSpace(request.Name), QuotaMode: request.QuotaMode}
+	meta := model.KeyMeta{Name: strings.TrimSpace(request.Name), QuotaMode: request.QuotaMode, ResetDay: request.ResetDay}
 	if len([]rune(meta.Name)) > maxChannelKeyNameLength {
 		common.ApiErrorT(c, "Key name is too long")
+		return
+	}
+	if meta.ResetDay < 0 || meta.ResetDay > 31 {
+		common.ApiErrorT(c, "Invalid key reset day")
 		return
 	}
 	switch meta.QuotaMode {

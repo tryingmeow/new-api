@@ -89,6 +89,7 @@ channel.key_quota_warn_content: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}
 channel.key_quota_paused_subject: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}) is cooling down"
 channel.key_quota_paused_content: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}) has used {{.Used}} of {{.Limit}} and is cooling down. It resumes at the next reset."
 channel.key_quota_record_failed_content: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}) is cooling down because its usage could not be recorded."
+channel.key_quota_upstream_exhausted_content: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}) is cooling down because its upstream reported the quota or credit exhausted. It resumes at the next reset."
 channel.key_quota_resumed_subject: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}) has resumed"
 channel.key_quota_resumed_content: "Key {{.Key}} of channel \"{{.Name}}\" (#{{.Id}}) has resumed after its reset."
 channel.test_completed_subject: "Channel test completed"

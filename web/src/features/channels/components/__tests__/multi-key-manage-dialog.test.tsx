@@ -21,7 +21,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { useEffect, useState } from 'react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
@@ -33,6 +33,18 @@ import { channelsQueryKeys } from '../../lib'
 import { channelSchema, type Channel, type KeyStatus } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
+
+/** The keys endpoint, which gives each key its name and usage. */
+function mockKeys(data: object) {
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/channel/7/keys') return { data: { success: true, data } }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+}
+
+beforeEach(() => {
+  mockKeys({ is_multi_key: true, quota: null, keys: [] })
+})
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -263,39 +275,55 @@ test('a plugin channel shows each key its own balance', async () => {
   )
 })
 
-/** Opens Manage Keys on a capped channel whose second key is cooling down. */
-function renderCappedChannel() {
+/**
+ * Opens Manage Keys on a capped channel. Key #1 follows the channel; key #2
+ * has its own name, refresh day and amount, and is cooling down.
+ */
+function renderCappedChannel(amount = 1000) {
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   const quota = {
     enabled: true,
-    monthly_quota: 1000,
+    monthly_quota: amount,
     reset_day: 1,
     reset_hour: 0,
     warn_percent: 80,
     stop_percent: 90,
   }
-  const keyRow = (index: number, status: number, used: number) => ({
-    index,
-    fingerprint: `fp-${index}`,
-    name: '',
-    status,
-    quota_mode: 'inherit',
-    effective_quota: quota,
-    used_quota: used,
-    percent: used / 10,
-    next_reset_at: 0,
-  })
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        is_multi_key: true,
-        quota,
-        keys: [keyRow(0, 1, 100), keyRow(1, 4, 950)],
+  mockKeys({
+    is_multi_key: true,
+    quota,
+    keys: [
+      {
+        index: 0,
+        fingerprint: 'fp-0',
+        preview: 'sk-abc…0000',
+        name: '',
+        status: 1,
+        quota_mode: 'inherit',
+        reset_day: 0,
+        custom_quota: 0,
+        effective_quota: quota,
+        used_quota: 100,
+        percent: amount ? 10 : null,
+        next_reset_at: 0,
       },
-    },
+      {
+        index: 1,
+        fingerprint: 'fp-1',
+        preview: 'sk-def…1111',
+        name: 'Team A',
+        status: 4,
+        quota_mode: 'custom',
+        reset_day: 15,
+        custom_quota: 500000,
+        effective_quota: { ...quota, monthly_quota: 500000, reset_day: 15 },
+        used_quota: 495000,
+        percent: 99,
+        next_reset_at: 0,
+      },
+    ],
   })
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) =>
     url === '/api/channel/multi_key/manage'
@@ -319,17 +347,26 @@ function renderCappedChannel() {
   return post
 }
 
+test('a capped channel lists each key by name with its own refresh day', async () => {
+  renderCappedChannel()
+
+  await screen.findByRole('columnheader', { name: 'This period' })
+  const first = await screen.findByRole('row', { name: /sk-abc…0000/ })
+  expect(within(first).getByText('Follow channel')).toBeInTheDocument()
+  const second = screen.getByRole('row', { name: /Team A/ })
+  expect(within(second).getByText('sk-def…1111')).toBeInTheDocument()
+  expect(within(second).getByText('15')).toBeInTheDocument()
+})
+
 test('a capped channel resumes a cooling key by its fingerprint', async () => {
   const post = renderCappedChannel()
   const user = userEvent.setup()
 
-  expect(
-    await screen.findByRole('columnheader', { name: 'This period' })
-  ).toBeInTheDocument()
+  await screen.findByRole('columnheader', { name: 'This period' })
   expect(
     screen.getByRole('button', { name: 'Resume all cooling' })
   ).toBeInTheDocument()
-  const row = screen.getByRole('row', { name: /^#2\s/ })
+  const row = await screen.findByRole('row', { name: /Team A/ })
   expect(within(row).getByText('Cooling down')).toBeInTheDocument()
   await user.click(within(row).getByRole('button', { name: 'Resume now' }))
   await user.click(await screen.findByRole('button', { name: 'Continue' }))
@@ -343,21 +380,63 @@ test('a capped channel resumes a cooling key by its fingerprint', async () => {
   )
 })
 
-test('a key amount left empty follows the channel again', async () => {
+test('a channel capped without an amount shows each key only its usage', async () => {
+  renderCappedChannel(0)
+
+  await screen.findByRole('columnheader', { name: 'This period' })
+  const period = screen
+    .getAllByRole('columnheader')
+    .findIndex((header) => header.textContent === 'This period')
+  const row = await screen.findByRole('row', { name: /sk-abc…0000/ })
+  const cell = within(row).getAllByRole('cell')[period]
+  expect(cell).not.toHaveTextContent('-')
+  expect(cell).not.toHaveTextContent('/')
+})
+
+test('renaming a key saves it with the refresh day and amount it already has', async () => {
   const post = renderCappedChannel()
   const user = userEvent.setup()
 
-  await screen.findByRole('columnheader', { name: 'This period' })
-  const row = screen.getByRole('row', { name: /^#1\s/ })
-  await user.click(within(row).getByRole('button', { name: 'Set amount' }))
-  await user.click(await screen.findByRole('button', { name: 'Save' }))
+  const row = await screen.findByRole('row', { name: /Team A/ })
+  await user.click(within(row).getByRole('button', { name: 'Edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit' })
+  const name = within(dialog).getByLabelText('Name')
+  await user.clear(name)
+  await user.type(name, 'Team B')
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/7/keys/meta',
       {
-        fingerprint: 'fp-0',
-        name: '',
+        fingerprint: 'fp-1',
+        name: 'Team B',
+        reset_day: 15,
+        quota_mode: 'custom',
+        monthly_quota: 500000,
+      },
+      expect.anything()
+    )
+  )
+})
+
+test('a key amount left empty follows the channel again', async () => {
+  const post = renderCappedChannel()
+  const user = userEvent.setup()
+
+  const row = await screen.findByRole('row', { name: /Team A/ })
+  await user.click(within(row).getByRole('button', { name: 'Edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit' })
+  await user.clear(within(dialog).getByLabelText(/^Amount/))
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/7/keys/meta',
+      {
+        fingerprint: 'fp-1',
+        name: 'Team A',
+        reset_day: 15,
         quota_mode: 'inherit',
         monthly_quota: undefined,
       },

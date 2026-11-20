@@ -28,8 +28,9 @@ type MultiKeyTableRowActionsProps = {
   status: number
   canDelete: boolean
   onAction: (action: MultiKeyConfirmAction) => void
-  /** Shown with Clear usage while the channel has a usage cap. */
-  onSetAmount?: () => void
+  /** Shows Clear usage while the channel has a usage cap. */
+  capped?: boolean
+  onEdit?: () => void
 }
 
 export function MultiKeyTableRowActions({
@@ -37,7 +38,8 @@ export function MultiKeyTableRowActions({
   status,
   canDelete,
   onAction,
-  onSetAmount,
+  capped,
+  onEdit,
 }: MultiKeyTableRowActionsProps) {
   const { t } = useTranslation()
   const isEnabled = status === 1
@@ -72,19 +74,19 @@ export function MultiKeyTableRowActions({
           {t('Enable')}
         </Button>
       )}
-      {onSetAmount && (
-        <>
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={() => onAction({ type: 'reset-usage', keyIndex })}
-          >
-            {t('Clear usage')}
-          </Button>
-          <Button variant='outline' size='sm' onClick={onSetAmount}>
-            {t('Set amount')}
-          </Button>
-        </>
+      {capped && (
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={() => onAction({ type: 'reset-usage', keyIndex })}
+        >
+          {t('Clear usage')}
+        </Button>
+      )}
+      {onEdit && (
+        <Button variant='outline' size='sm' onClick={onEdit}>
+          {t('Edit')}
+        </Button>
       )}
       <Button
         variant='destructive'

@@ -1,6 +1,9 @@
 package service
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -8,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -77,8 +82,9 @@ func TestQuotaPeriodBoundaries(t *testing.T) {
 func TestKeyQuotaConfigValidate(t *testing.T) {
 	valid := kitdto.KeyQuotaConfig{Enabled: true, MonthlyQuota: 100, ResetDay: 31, ResetHour: 23}
 	require.NoError(t, valid.Validate())
+	require.NoError(t, (&kitdto.KeyQuotaConfig{Enabled: true}).Validate(), "the amount is optional")
 	for _, invalid := range []kitdto.KeyQuotaConfig{
-		{Enabled: true, MonthlyQuota: 0},
+		{Enabled: true, MonthlyQuota: -1},
 		{Enabled: true, MonthlyQuota: 1, ResetDay: 32},
 		{Enabled: true, MonthlyQuota: 1, ResetHour: 24},
 		{Enabled: true, MonthlyQuota: 1, WarnPercent: 90, StopPercent: 90},
@@ -270,4 +276,137 @@ func TestKeyQuotaSummaryCountsUsableKeysOfAnEnabledQuota(t *testing.T) {
 	}
 	assert.EqualValues(t, 5000, rows[2].CustomQuota)
 	assert.Zero(t, rows[0].CustomQuota)
+}
+
+func TestKeyResetDayReplacesChannelResetDay(t *testing.T) {
+	setupKeyQuotaTest(t)
+	channel := createKeyQuotaChannel(t, "sk-reset-day-aaaa\nsk-reset-day-bbbb", true)
+	fingerprintB := model.KeyFingerprint("sk-reset-day-bbbb")
+	require.NoError(t, model.SaveChannelKeyMeta(channel.Id, fingerprintB, model.KeyMeta{QuotaMode: model.KeyQuotaModeInherit, ResetDay: 15}))
+	stored := storedQuotaChannel(t, channel.Id)
+	require.Contains(t, stored.ChannelInfo.KeyMeta, fingerprintB, "a reset day alone is kept")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.Local)
+	rows := BuildChannelKeyRows(stored, nil, now)
+	require.Len(t, rows, 2)
+	assert.Zero(t, rows[0].ResetDay)
+	assert.Equal(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).Unix(), rows[0].NextResetAt)
+	assert.Equal(t, 15, rows[1].ResetDay)
+	assert.Equal(t, time.Date(2026, 11, 15, 0, 0, 0, 0, time.Local).Unix(), rows[1].PeriodStart)
+	assert.Equal(t, time.Date(2026, 12, 15, 0, 0, 0, 0, time.Local).Unix(), rows[1].NextResetAt)
+	require.NotNil(t, rows[1].EffectiveQuota)
+	assert.EqualValues(t, 1000, rows[1].EffectiveQuota.MonthlyQuota, "the key keeps the channel amount")
+
+	// The key is paused in its own period and resumes at its own reset.
+	RecordChannelKeyUsage(channel.Id, "sk-reset-day-bbbb", 950, 1)
+	require.Equal(t, common.ChannelStatusQuotaPaused, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList[1])
+	_, cfg := stored.EffectiveKeyQuota(fingerprintB)
+	nextReset := model.QuotaNextReset(*cfg, model.QuotaPeriodStart(*cfg, time.Now()))
+	require.NoError(t, ResumeChannelKeysBelowQuota(nextReset.Add(-time.Minute)))
+	assert.Equal(t, common.ChannelStatusQuotaPaused, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList[1])
+	require.NoError(t, ResumeChannelKeysBelowQuota(nextReset.Add(time.Minute)))
+	assert.NotContains(t, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList, 1)
+}
+
+func TestKeyQuotaWithoutChannelAmountOnlyCapsCustomKeys(t *testing.T) {
+	setupKeyQuotaTest(t)
+	channel := createKeyQuotaChannel(t, "sk-no-amount-aaaa\nsk-no-amount-bbbb", true)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("settings", `{"key_quota":{"enabled":true,"monthly_quota":0}}`).Error)
+	require.NoError(t, model.SaveChannelKeyMeta(channel.Id, model.KeyFingerprint("sk-no-amount-bbbb"), model.KeyMeta{QuotaMode: model.KeyQuotaModeCustom, MonthlyQuota: 1000}))
+
+	RecordChannelKeyUsage(channel.Id, "sk-no-amount-aaaa", 1000000, 1)
+	RecordChannelKeyUsage(channel.Id, "sk-no-amount-bbbb", 950, 1)
+	stored := storedQuotaChannel(t, channel.Id)
+	assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 0, "a key without an amount never cools on usage")
+	assert.Equal(t, common.ChannelStatusQuotaPaused, stored.ChannelInfo.MultiKeyStatusList[1])
+
+	usages, err := model.GetChannelKeyUsages([]int{channel.Id})
+	require.NoError(t, err)
+	rows := BuildChannelKeyRows(stored, usages[channel.Id], time.Now())
+	require.Len(t, rows, 2)
+	assert.EqualValues(t, 1000000, rows[0].UsedQuota, "usage is still counted")
+	assert.Nil(t, rows[0].Percent)
+	require.NotNil(t, rows[1].Percent)
+	assert.InDelta(t, 95, *rows[1].Percent, 0.001)
+	summary := BuildKeyQuotaSummary(rows)
+	assert.EqualValues(t, 1000950, summary.UsedQuota)
+	assert.EqualValues(t, 1000, summary.LimitQuota)
+	assert.InDelta(t, 95, summary.Percent, 0.001, "the percent compares only the capped keys")
+}
+
+func TestIsUpstreamQuotaExhausted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  *types.NewAPIError
+		want bool
+	}{
+		{"OpenAI insufficient quota", types.WithOpenAIError(types.OpenAIError{Message: "You exceeded your current quota, please check your plan and billing details.", Type: "insufficient_quota", Code: "insufficient_quota"}, http.StatusTooManyRequests), true},
+		{"Anthropic credit balance", types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: "Your credit balance is too low to access the Anthropic API."}, http.StatusBadRequest), true},
+		{"upstream new-api user quota", types.WithOpenAIError(types.OpenAIError{Message: "user quota is not enough", Type: "new_api_error", Code: "insufficient_user_quota"}, http.StatusForbidden), true},
+		{"upstream new-api token quota", types.WithOpenAIError(types.OpenAIError{Message: "token quota is not enough", Type: "new_api_error", Code: "pre_consume_token_quota_failed"}, http.StatusForbidden), true},
+		{"Aliyun arrearage", types.WithOpenAIError(types.OpenAIError{Message: "Access denied, please make sure your account is in good standing.", Type: "Arrearage", Code: "Arrearage"}, http.StatusBadRequest), true},
+		{"adaptor-parsed status error", types.NewErrorWithStatusCode(errors.New("You exceeded your current quota"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests), true},
+		{"rate limit", types.WithOpenAIError(types.OpenAIError{Message: "Rate limit reached", Type: "requests", Code: "rate_limit_exceeded"}, http.StatusTooManyRequests), false},
+		{"invalid key", types.WithOpenAIError(types.OpenAIError{Message: "Incorrect API key provided", Type: "invalid_request_error", Code: "invalid_api_key"}, http.StatusUnauthorized), false},
+		{"local user quota", types.NewErrorWithStatusCode(errors.New("user quota is not enough"), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden), false},
+		{"local error carrying the message", types.NewError(errors.New("You exceeded your current quota"), types.ErrorCodeConvertRequestFailed), false},
+		{"no error", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isUpstreamQuotaExhausted(tc.err))
+		})
+	}
+}
+
+func TestUpstreamQuotaExhaustionCoolsKeyUntilItsReset(t *testing.T) {
+	setupKeyQuotaTest(t)
+	autoDisable, errorLog := common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled
+	common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = false, false
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = autoDisable, errorLog })
+	channel := createKeyQuotaChannel(t, "sk-exhausted-aaaa\nsk-exhausted-bbbb", true)
+	fingerprintB := model.KeyFingerprint("sk-exhausted-bbbb")
+	exhausted := types.WithOpenAIError(types.OpenAIError{Message: "You exceeded your current quota", Type: "insufficient_quota", Code: "insufficient_quota"}, http.StatusTooManyRequests)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
+	failKey := func(key string) {
+		RecordPolicyFailure(c, channel.Id, exhausted, PolicyDecision{Action: "stop"})
+		ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, true, key, false), exhausted, nil)
+	}
+
+	// Automatic disabling and the channel's auto ban are both off.
+	failKey("sk-exhausted-bbbb")
+	stored := storedQuotaChannel(t, channel.Id)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	assert.Equal(t, common.ChannelStatusQuotaPaused, stored.ChannelInfo.MultiKeyStatusList[1])
+	assert.Equal(t, "Upstream quota exhausted", stored.ChannelInfo.MultiKeyDisabledReason[1])
+	events := RequestPolicy(c).Events()
+	assert.Equal(t, "key_disable_requested", events[len(events)-1].Health)
+	_, cfg := stored.EffectiveKeyQuota(fingerprintB)
+	periodStart := model.QuotaPeriodStart(*cfg, time.Now())
+	usage, err := model.GetChannelKeyUsage(channel.Id, fingerprintB, periodStart.Unix())
+	require.NoError(t, err)
+	assert.NotZero(t, usage.PausedAt)
+
+	// Usage is below the stop line, yet the resumer waits for the key's reset.
+	require.NoError(t, ResumeChannelKeysBelowQuota(time.Now()))
+	assert.Equal(t, common.ChannelStatusQuotaPaused, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList[1])
+
+	resumed, err := ResumeChannelPausedKeys(storedQuotaChannel(t, channel.Id))
+	require.NoError(t, err)
+	assert.Equal(t, 1, resumed, "a manual resume still works")
+	assert.NotContains(t, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList, 1)
+
+	failKey("sk-exhausted-bbbb")
+	require.NoError(t, ResumeChannelKeysBelowQuota(time.Now()))
+	require.Equal(t, common.ChannelStatusQuotaPaused, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList[1])
+	require.NoError(t, ResumeChannelKeysBelowQuota(model.QuotaNextReset(*cfg, periodStart).Add(time.Minute)))
+	assert.NotContains(t, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList, 1)
+
+	// Without the cap the error keeps the upstream behavior.
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("settings", `{"key_quota":{"enabled":false,"monthly_quota":1000}}`).Error)
+	failKey("sk-exhausted-aaaa")
+	assert.Empty(t, storedQuotaChannel(t, channel.Id).ChannelInfo.MultiKeyStatusList)
+	events = RequestPolicy(c).Events()
+	assert.Equal(t, "unchanged", events[len(events)-1].Health)
 }

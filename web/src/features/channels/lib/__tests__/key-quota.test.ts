@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import { getKeyQuotaVariant, getNextKeyQuotaReset } from '../key-quota'
+import {
+  formatServerTime,
+  getKeyQuotaVariant,
+  getNextKeyQuotaReset,
+} from '../key-quota'
 
 const at = (iso: string) => Date.parse(iso) / 1000
 
@@ -54,4 +58,15 @@ test('getKeyQuotaVariant follows the warn and stop lines', () => {
   expect(getKeyQuotaVariant(80, 80, 90)).toBe('warning')
   expect(getKeyQuotaVariant(95, 80, 90)).toBe('danger')
   expect(getKeyQuotaVariant(null, 80, 90)).toBe('neutral')
+})
+
+test('formatServerTime shows the server clock, not the browser one', () => {
+  // 00:00 on Dec 1 at UTC+8 is 16:00 UTC the day before.
+  expect(formatServerTime(at('2026-11-30T16:00:00Z'), 8 * 3600)).toBe(
+    '2026-12-01 00:00'
+  )
+  expect(formatServerTime(at('2026-12-01T00:00:00Z'), 0)).toBe(
+    '2026-12-01 00:00'
+  )
+  expect(formatServerTime(0, 0)).toBe('-')
 })

@@ -579,6 +579,7 @@ export function saveChannelKeyMeta(
   meta: {
     fingerprint: string
     name: string
+    reset_day: number
     quota_mode: 'inherit' | 'custom'
     monthly_quota?: number
   }

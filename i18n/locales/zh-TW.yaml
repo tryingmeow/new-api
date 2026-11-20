@@ -90,6 +90,7 @@ channel.key_quota_warn_content: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{
 channel.key_quota_paused_subject: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{.Key}} 已冷卻"
 channel.key_quota_paused_content: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{.Key}} 已用 {{.Used}} / {{.Limit}}，已冷卻，下次重新整理時自動恢復。"
 channel.key_quota_record_failed_content: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{.Key}} 用量記錄失敗，已冷卻。"
+channel.key_quota_upstream_exhausted_content: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{.Key}} 上游額度已用盡，已冷卻，下次重新整理時自動恢復。"
 channel.key_quota_resumed_subject: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{.Key}} 已恢復"
 channel.key_quota_resumed_content: "管道「{{.Name}}」（#{{.Id}}）的金鑰 {{.Key}} 已在重新整理後恢復使用。"
 channel.test_completed_subject: "管道測試完成"

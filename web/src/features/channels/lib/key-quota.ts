@@ -18,6 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { StatusBadgeProps } from '@/components/status-badge'
 
+/** Refresh day options, 1-31. */
+export const KEY_QUOTA_DAYS = Array.from({ length: 31 }, (_, i) => ({
+  value: String(i + 1),
+  label: String(i + 1),
+}))
+
 /** The badge variant for usage against its warn and stop lines. */
 export function getKeyQuotaVariant(
   percent: number | null | undefined,
@@ -49,4 +55,16 @@ export function getNextKeyQuotaReset(
   }
   const thisMonth = resetIn(wall.getUTCMonth())
   return thisMonth > now ? thisMonth : resetIn(wall.getUTCMonth() + 1)
+}
+
+/**
+ * A unix timestamp as `YYYY-MM-DD HH:mm` in server local time (`offset`
+ * seconds east of UTC), the clock the refresh day and hour are set in.
+ */
+export function formatServerTime(timestamp: number, offset: number): string {
+  if (!timestamp) return '-'
+  return new Date((timestamp + offset) * 1000)
+    .toISOString()
+    .slice(0, 16)
+    .replace('T', ' ')
 }

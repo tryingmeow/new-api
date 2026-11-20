@@ -22,11 +22,13 @@ const (
 )
 
 // KeyMeta is what an administrator records about one key of a channel. A
-// custom key replaces only the amount of the channel quota.
+// custom key replaces only the amount of the channel quota; a ResetDay of
+// 1-31 replaces only its reset day, 0 follows the channel.
 type KeyMeta struct {
 	Name         string `json:"name,omitempty"`
 	QuotaMode    string `json:"quota_mode,omitempty"`
 	MonthlyQuota int64  `json:"monthly_quota,omitempty"`
+	ResetDay     int    `json:"reset_day,omitempty"`
 }
 
 // KeyQuotaSummary aggregates the current-period key quota usage of a channel
@@ -88,6 +90,17 @@ func (channel *Channel) QuotaKeys() []string {
 	return []string{channel.Key}
 }
 
+// KeyStatusReason is the stored reason for the status of the key at index:
+// the disabled reason of a multi-key channel key, or the channel status
+// reason.
+func (channel *Channel) KeyStatusReason(index int) string {
+	if channel.ChannelInfo.IsMultiKey {
+		return channel.ChannelInfo.MultiKeyDisabledReason[index]
+	}
+	reason, _ := channel.GetOtherInfo()["status_reason"].(string)
+	return reason
+}
+
 // KeyQuotaStatus is the status of the key at index: the key status of a
 // multi-key channel, or the channel status.
 func (channel *Channel) KeyQuotaStatus(index int) int {
@@ -111,14 +124,18 @@ func (channel *Channel) ChannelKeyQuota() *dto.KeyQuotaConfig {
 }
 
 // EffectiveKeyQuota returns the quota mode of the key with fingerprint and
-// the quota config it follows, nil while the channel quota is off. A custom
-// key keeps the channel's reset time and lines with its own amount.
+// the quota config it follows, nil while the channel quota is off. The key's
+// own reset day and, on a custom key, its own amount replace the channel's;
+// the reset hour and the lines stay the channel's.
 func (channel *Channel) EffectiveKeyQuota(fingerprint string) (string, *dto.KeyQuotaConfig) {
 	cfg := channel.ChannelKeyQuota()
 	if cfg == nil || !cfg.Enabled {
 		return KeyQuotaModeNone, nil
 	}
 	meta := channel.ChannelInfo.KeyMeta[fingerprint]
+	if meta.ResetDay > 0 {
+		cfg.ResetDay = meta.ResetDay
+	}
 	if meta.QuotaMode == KeyQuotaModeCustom && meta.MonthlyQuota > 0 {
 		cfg.MonthlyQuota = meta.MonthlyQuota
 		return KeyQuotaModeCustom, cfg
@@ -149,14 +166,16 @@ func QuotaNextReset(cfg dto.KeyQuotaConfig, periodStart time.Time) time.Time {
 	return quotaPeriodBoundary(periodStart.Year(), periodStart.Month()+1, cfg, periodStart.Location())
 }
 
-// KeyQuotaStopReached reports usage at or over the stop line of cfg.
+// KeyQuotaStopReached reports usage at or over the stop line of cfg; a
+// config without an amount has no line.
 func KeyQuotaStopReached(cfg dto.KeyQuotaConfig, used int64) bool {
-	return used*100 >= cfg.MonthlyQuota*int64(cfg.StopPercent)
+	return cfg.MonthlyQuota > 0 && used*100 >= cfg.MonthlyQuota*int64(cfg.StopPercent)
 }
 
-// KeyQuotaWarnReached reports usage at or over the warn line of cfg.
+// KeyQuotaWarnReached reports usage at or over the warn line of cfg; a
+// config without an amount has no line.
 func KeyQuotaWarnReached(cfg dto.KeyQuotaConfig, used int64) bool {
-	return used*100 >= cfg.MonthlyQuota*int64(cfg.WarnPercent)
+	return cfg.MonthlyQuota > 0 && used*100 >= cfg.MonthlyQuota*int64(cfg.WarnPercent)
 }
 
 func ensureChannelKeyUsage(channelID int, keyHash string, periodStart int64) error {
@@ -268,7 +287,7 @@ func SaveChannelKeyMeta(channelID int, fingerprint string, meta KeyMeta) error {
 	pollingLock := GetChannelPollingLock(channelID)
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
-	remove := meta.Name == "" && meta.QuotaMode != KeyQuotaModeCustom
+	remove := meta.Name == "" && meta.QuotaMode != KeyQuotaModeCustom && meta.ResetDay == 0
 	stored, err := UpdateChannelLocked(channelID, func(channel *Channel) error {
 		if !slices.ContainsFunc(channel.QuotaKeys(), func(key string) bool { return KeyFingerprint(key) == fingerprint }) {
 			return ErrChannelKeyNotFound

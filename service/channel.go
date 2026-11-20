@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,30 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	lowerMessage := strings.ToLower(err.Error())
 	search, _ := AcSearch(lowerMessage, operation_setting.AutomaticDisableKeywords, true)
 	return search
+}
+
+// upstreamQuotaExhaustedCodes and upstreamQuotaExhaustedMessages are the
+// error codes or types and the default disable keywords upstream new-api
+// disables a channel on because the account's quota or credit ran out.
+var (
+	upstreamQuotaExhaustedCodes    = []string{"insufficient_quota", "insufficient_user_quota", "pre_consume_token_quota_failed", "Arrearage"}
+	upstreamQuotaExhaustedMessages = []string{"your credit balance is too low", "you exceeded your current quota"}
+)
+
+// isUpstreamQuotaExhausted reports an upstream answer saying the account of
+// the key has no quota or credit left. It does not depend on the automatic
+// disabling settings, and errors new-api raised itself never match.
+func isUpstreamQuotaExhausted(err *types.NewAPIError) bool {
+	if err == nil || RelayErrorSource(err) != "upstream" {
+		return false
+	}
+	if slices.Contains(upstreamQuotaExhaustedCodes, string(err.GetErrorCode())) || slices.Contains(upstreamQuotaExhaustedCodes, err.ToOpenAIError().Type) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return slices.ContainsFunc(upstreamQuotaExhaustedMessages, func(keyword string) bool {
+		return strings.Contains(message, keyword)
+	})
 }
 
 func ShouldEnableChannel(newAPIError *types.NewAPIError, status int) bool {

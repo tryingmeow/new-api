@@ -178,9 +178,15 @@ export interface KeyQuotaConfig {
 export interface ChannelKeyRow {
   index: number
   fingerprint: string
+  /** Masked key, e.g. `sk-abc…wxyz`. */
+  preview: string
   name: string
   status: number
   quota_mode: 'inherit' | 'custom' | 'none'
+  /** The key's own refresh day, 0 follows the channel. */
+  reset_day: number
+  /** The key's own amount, 0 follows the channel. */
+  custom_quota: number
   effective_quota: KeyQuotaConfig | null
   used_quota: number
   percent: number | null

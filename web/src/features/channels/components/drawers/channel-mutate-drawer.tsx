@@ -123,7 +123,7 @@ import {
   type ChannelConnectionInfo,
 } from '@/lib/channel-connection-info'
 import { getCurrencyLabel } from '@/lib/currency'
-import { formatTimestampToDate, getEditableQuotaStep } from '@/lib/format'
+import { getEditableQuotaStep } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
 import { ROLE } from '@/lib/roles'
@@ -205,7 +205,11 @@ import {
   supportsNewAPIUpstream,
 } from '../../lib/channel-plugin-extensions'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
-import { getNextKeyQuotaReset } from '../../lib/key-quota'
+import {
+  formatServerTime,
+  getNextKeyQuotaReset,
+  KEY_QUOTA_DAYS,
+} from '../../lib/key-quota'
 import {
   collectInvalidStatusCodeEntries,
   collectNewDisallowedStatusCodeRedirects,
@@ -225,6 +229,7 @@ import {
   MissingModelsConfirmationDialog,
   type MissingModelsAction,
 } from '../dialogs/missing-models-confirmation-dialog'
+import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import {
   PassthroughWarningDialog,
@@ -447,10 +452,6 @@ function SubHeading(props: {
 /** Stable empty list so memoized consumers do not re-run on every render. */
 const NO_UPSTREAM_MODELS: string[] = []
 
-const KEY_QUOTA_DAYS = Array.from({ length: 31 }, (_, i) => ({
-  value: String(i + 1),
-  label: String(i + 1),
-}))
 const KEY_QUOTA_HOURS = Array.from({ length: 24 }, (_, i) => ({
   value: String(i),
   label: `${String(i).padStart(2, '0')}:00`,
@@ -508,6 +509,7 @@ export function ChannelMutateDrawer({
     pluginKey?: string
   } | null>(null)
   const [paramOverrideEditorOpen, setParamOverrideEditorOpen] = useState(false)
+  const [manageKeysOpen, setManageKeysOpen] = useState(false)
   const [advancedCustomEditorOpen, setAdvancedCustomEditorOpen] =
     useState(false)
   const [clipboardConnectionInfo, setClipboardConnectionInfo] =
@@ -2171,123 +2173,129 @@ export function ChannelMutateDrawer({
 
   const keyQuota = formValues.key_quota
   const keyQuotaFields = (
-    <div
-      role='group'
-      aria-label={t('Usage cap')}
-      className={channelConfigurationBlockClassName(
-        configuration.blocks.keyQuota,
-        'flex flex-col gap-4'
-      )}
-    >
-      <CardHeading
-        title={t('Usage cap')}
-        status={configuration.blocks.keyQuota}
-        icon={<Gauge className='size-4' />}
-        iconTone='chart-2'
-      />
-      <fieldset
-        disabled={sensitiveLocked}
-        className='space-y-4 disabled:opacity-60'
-      >
-        <div className='divide-border space-y-0 divide-y border-y'>
-          <FormField
-            control={form.control}
-            name='key_quota.enabled'
-            render={({ field }) => (
-              <FormItem className='flex items-center justify-between px-4 py-3'>
-                <div className='space-y-0.5'>
-                  <FormLabel>
-                    {isMultiKeyChannel ||
-                    (!isEditing && multiKeyMode === 'multi_to_single')
-                      ? t('Cap per key per period')
-                      : t('Monthly cap')}
-                  </FormLabel>
-                  {keyQuota?.enabled && (
-                    <FormDescription>
-                      {t('Next refresh: {{time}}', {
-                        time: formatTimestampToDate(
-                          getNextKeyQuotaReset(
-                            keyQuota.reset_day,
-                            keyQuota.reset_hour,
-                            serverUtcOffset
-                          )
-                        ),
-                      })}
-                    </FormDescription>
-                  )}
-                </div>
-                <FormControl>
-                  <Switch
-                    disabled={sensitiveLocked}
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
+    <div className='border-border/60 flex flex-col gap-3 border-t pt-4'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex items-center gap-2'>
+          <Gauge
+            className='text-muted-foreground h-3.5 w-3.5'
+            aria-hidden='true'
           />
+          <h4 className='text-muted-foreground text-xs font-medium tracking-wide uppercase'>
+            {t('Usage cap')}
+          </h4>
         </div>
-        {keyQuota?.enabled && (
-          <div className='grid gap-4 sm:grid-cols-2'>
+        {isMultiKeyChannel && !pluginLogin && (
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() => setManageKeysOpen(true)}
+          >
+            {t('Manage Keys')}
+          </Button>
+        )}
+      </div>
+      <FormField
+        control={form.control}
+        name='key_quota.enabled'
+        render={({ field }) => (
+          <FormItem className='flex items-center justify-between'>
+            <div className='space-y-0.5'>
+              <FormLabel>
+                {isMultiKeyChannel ||
+                (!isEditing && multiKeyMode === 'multi_to_single')
+                  ? t('Cap per key per period')
+                  : t('Monthly cap')}
+              </FormLabel>
+              {keyQuota?.enabled && (
+                <FormDescription>
+                  {t('Next refresh: {{time}}', {
+                    time: formatServerTime(
+                      getNextKeyQuotaReset(
+                        keyQuota.reset_day,
+                        keyQuota.reset_hour,
+                        serverUtcOffset
+                      ),
+                      serverUtcOffset
+                    ),
+                  })}
+                </FormDescription>
+              )}
+            </div>
+            <FormControl>
+              <Switch
+                disabled={sensitiveLocked}
+                checked={field.value}
+                onCheckedChange={field.onChange}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+      {keyQuota?.enabled && (
+        <div className='grid gap-4 sm:grid-cols-2'>
+          {(
+            [
+              ['key_quota.reset_day', t('Refresh day'), KEY_QUOTA_DAYS],
+              ['key_quota.reset_hour', t('Refresh time'), KEY_QUOTA_HOURS],
+            ] as const
+          ).map(([name, label, items]) => (
             <FormField
+              key={name}
               control={form.control}
-              name='key_quota.amount'
+              name={name}
               render={({ field }) => (
-                <FormItem className='sm:col-span-2'>
-                  <FormLabel>
-                    {t('Amount')} ({getCurrencyLabel()})
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={0}
-                      step={getEditableQuotaStep()}
-                      {...field}
-                      onChange={(e) => field.onChange(Number(e.target.value))}
-                    />
-                  </FormControl>
-                  <FormMessage />
+                <FormItem>
+                  <FormLabel>{label}</FormLabel>
+                  <Select
+                    items={items}
+                    value={String(field.value)}
+                    onValueChange={(value) => field.onChange(Number(value))}
+                  >
+                    <FormControl>
+                      <SelectTrigger className='w-full'>
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent alignItemWithTrigger={false}>
+                      <SelectGroup>
+                        {items.map((item) => (
+                          <SelectItem key={item.value} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                 </FormItem>
               )}
             />
-            {(
-              [
-                ['key_quota.reset_day', t('Refresh day'), KEY_QUOTA_DAYS],
-                ['key_quota.reset_hour', t('Refresh time'), KEY_QUOTA_HOURS],
-              ] as const
-            ).map(([name, label, items]) => (
-              <FormField
-                key={name}
-                control={form.control}
-                name={name}
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{label}</FormLabel>
-                    <Select
-                      items={items}
-                      value={String(field.value)}
-                      onValueChange={(value) => field.onChange(Number(value))}
-                    >
-                      <FormControl>
-                        <SelectTrigger className='w-full'>
-                          <SelectValue />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          {items.map((item) => (
-                            <SelectItem key={item.value} value={item.value}>
-                              {item.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </FormItem>
-                )}
-              />
-            ))}
-            {(
+          ))}
+          <FormField
+            control={form.control}
+            name='key_quota.amount'
+            render={({ field }) => (
+              <FormItem className='sm:col-span-2'>
+                <FormLabel>
+                  {t('Amount')} ({getCurrencyLabel()})
+                </FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={0}
+                    step={getEditableQuotaStep()}
+                    placeholder={t('Unlimited')}
+                    {...field}
+                    value={field.value || ''}
+                    onChange={(e) => field.onChange(Number(e.target.value))}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          {keyQuota.amount > 0 &&
+            (
               [
                 ['key_quota.warn_percent', t('Warn line (%)')],
                 ['key_quota.stop_percent', t('Stop line (%)')],
@@ -2314,9 +2322,8 @@ export function ChannelMutateDrawer({
                 )}
               />
             ))}
-          </div>
-        )}
-      </fieldset>
+        </div>
+      )}
     </div>
   )
 
@@ -5083,6 +5090,7 @@ export function ChannelMutateDrawer({
                 />
               )}
             </ChannelAuthSection>
+            {keyQuotaFields}
           </fieldset>
         </div>
 
@@ -5238,7 +5246,6 @@ export function ChannelMutateDrawer({
                 {tlsInsecureSkipVerifyFields}
               </fieldset>
             </div>
-            {keyQuotaFields}
             {upstreamModelDetectionFields}
             {notesFields}
           </>
@@ -5526,6 +5533,14 @@ export function ChannelMutateDrawer({
           )}
         </SheetContent>
       </Sheet>
+
+      {isMultiKeyChannel && (
+        <MultiKeyManageDialog
+          open={manageKeysOpen}
+          onOpenChange={setManageKeysOpen}
+          keyQuotaEnabled={formValues.key_quota?.enabled}
+        />
+      )}
 
       {open && modelConfiguration && (
         <ConfigureModelsDialog

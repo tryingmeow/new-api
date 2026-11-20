@@ -41,13 +41,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
-import { formatQuota, formatTimestampToDate } from '@/lib/format'
+import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerMessage,
@@ -81,7 +82,7 @@ import {
   isDestructiveAction,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
-import { getKeyQuotaVariant } from '../../lib/key-quota'
+import { formatServerTime, getKeyQuotaVariant } from '../../lib/key-quota'
 import type {
   ChannelKeyRow,
   KeyStatus,
@@ -89,18 +90,21 @@ import type {
 } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
-import { KeyAmountDialog } from './key-amount-dialog'
+import { KeyEditDialog } from './key-edit-dialog'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
 
 type MultiKeyManageDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The usage cap switch of the edit drawer, which may not be saved yet. */
+  keyQuotaEnabled?: boolean
 }
 
 export function MultiKeyManageDialog({
   open,
   onOpenChange,
+  keyQuotaEnabled,
 }: MultiKeyManageDialogProps) {
   const { t, i18n } = useTranslation()
   const { currentRow } = useChannels()
@@ -129,23 +133,18 @@ export function MultiKeyManageDialog({
   const [manualDisabledCount, setManualDisabledCount] = useState(0)
   const [autoDisabledCount, setAutoDisabledCount] = useState(0)
   const [quotaPausedCount, setQuotaPausedCount] = useState(0)
-  const [amountKey, setAmountKey] = useState<ChannelKeyRow | null>(null)
+  const [editKey, setEditKey] = useState<ChannelKeyRow | null>(null)
 
-  // Usage this period, for channels with a usage cap or cooling keys.
+  // Names, refresh days and usage this period of the keys.
   const channelId = currentRow?.id ?? 0
-  const keyQuotaSummary = currentRow?.key_quota_summary
   const { data: keysData } = useQuery({
     queryKey: channelsQueryKeys.keys(channelId),
     queryFn: () => getChannelKeys(channelId),
-    enabled:
-      open &&
-      Boolean(
-        keyQuotaSummary?.enabled ||
-        keyQuotaSummary?.paused_keys ||
-        quotaPausedCount
-      ),
+    enabled: open && channelId > 0,
   })
+  const serverUtcOffset = useStatus().status?.server_utc_offset ?? 0
   const keyQuota = keysData?.quota?.enabled ? keysData.quota : null
+  const capped = keyQuotaEnabled ?? Boolean(keyQuota)
   const keyRows = new Map(keysData?.keys.map((row) => [row.index, row]))
   const showCooling = Boolean(keyQuota) || quotaPausedCount > 0
 
@@ -348,10 +347,10 @@ export function MultiKeyManageDialog({
         description={t(
           'Manage multi-key status and configuration for this channel'
         )}
-        // Key balances add a column, which needs the wider dialog.
+        // Key balances and the usage cap add columns, which need the wider dialog.
         contentClassName={cn(
           'flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-5xl flex-col',
-          (keyBalances || keyQuota) && 'sm:max-w-5xl'
+          (keyBalances || capped) && 'sm:max-w-5xl'
         )}
         titleClassName='flex items-center gap-2'
         contentHeight='min(72vh, 720px)'
@@ -515,6 +514,23 @@ export function MultiKeyManageDialog({
                     cell: (key) => `#${key.index + 1}`,
                   },
                   {
+                    id: 'key',
+                    header: t('Key'),
+                    cell: (key) => {
+                      const row = keyRows.get(key.index)
+                      return (
+                        <div className='flex flex-col'>
+                          {row?.name && (
+                            <span className='font-medium'>{row.name}</span>
+                          )}
+                          <span className='text-muted-foreground font-mono text-xs'>
+                            {row?.preview ?? key.key_preview}
+                          </span>
+                        </div>
+                      )
+                    },
+                  },
+                  {
                     id: 'status',
                     header: t('Status'),
                     className: 'w-32',
@@ -551,6 +567,25 @@ export function MultiKeyManageDialog({
                         },
                       ]
                     : []),
+                  ...(capped
+                    ? [
+                        {
+                          id: 'reset-day',
+                          header: t('Refresh day'),
+                          className: 'w-28',
+                          cell: (key: KeyStatus) => {
+                            const row = keyRows.get(key.index)
+                            if (!row) return '-'
+                            if (row.reset_day) return row.reset_day
+                            return (
+                              <span className='text-muted-foreground'>
+                                {t('Follow channel')}
+                              </span>
+                            )
+                          },
+                        },
+                      ]
+                    : []),
                   ...(keyQuota
                     ? [
                         {
@@ -561,12 +596,17 @@ export function MultiKeyManageDialog({
                             const row = keyRows.get(key.index)
                             const quota = row?.effective_quota
                             if (!row || !quota) return '-'
+                            // Without an amount only the usage counts.
+                            let label = formatQuota(row.used_quota)
+                            if (quota.monthly_quota > 0) {
+                              label += ` / ${formatQuota(quota.monthly_quota)}`
+                            }
                             return (
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
                                     <StatusBadge
-                                      label={`${formatQuota(row.used_quota)} / ${formatQuota(quota.monthly_quota)}`}
+                                      label={label}
                                       variant={getKeyQuotaVariant(
                                         row.percent,
                                         quota.warn_percent,
@@ -580,8 +620,9 @@ export function MultiKeyManageDialog({
                                 />
                                 <TooltipContent>
                                   {t('Next refresh: {{time}}', {
-                                    time: formatTimestampToDate(
-                                      row.next_reset_at
+                                    time: formatServerTime(
+                                      row.next_reset_at,
+                                      serverUtcOffset
                                     ),
                                   })}
                                 </TooltipContent>
@@ -618,11 +659,8 @@ export function MultiKeyManageDialog({
                           status={key.status}
                           canDelete={canEditSensitive}
                           onAction={openConfirm}
-                          onSetAmount={
-                            keyQuota && row
-                              ? () => setAmountKey(row)
-                              : undefined
-                          }
+                          capped={Boolean(keyQuota)}
+                          onEdit={row ? () => setEditKey(row) : undefined}
                         />
                       )
                     },
@@ -676,12 +714,12 @@ export function MultiKeyManageDialog({
         finalFocus={getConfirmFinalFocus}
       />
 
-      <KeyAmountDialog
-        key={amountKey?.fingerprint}
+      <KeyEditDialog
+        key={editKey?.fingerprint}
         channelId={currentRow.id}
-        channelAmount={keyQuota?.monthly_quota ?? 0}
-        keyRow={amountKey}
-        onOpenChange={(open) => !open && setAmountKey(null)}
+        keyRow={editKey}
+        capped={capped}
+        onOpenChange={(open) => !open && setEditKey(null)}
       />
     </>
   )

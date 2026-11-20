@@ -46,6 +46,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   formatCurrencyFromUSD,
@@ -94,7 +95,7 @@ import {
   formatChannelBalanceSummary,
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
-import { getKeyQuotaVariant } from '../lib/key-quota'
+import { formatServerTime, getKeyQuotaVariant } from '../lib/key-quota'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
@@ -354,6 +355,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   const queryClient = useQueryClient()
   const layout = useContext(ChannelRowActionsLayoutContext)
   const { sensitiveVisible, setCurrentRow, setOpen } = useChannels()
+  const serverUtcOffset = useStatus().status?.server_utc_offset ?? 0
   const isTagRow = isTagAggregateRow(channel)
   const balance = channel.balance || 0
   const usedQuota = channel.used_quota || 0
@@ -575,6 +577,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   )
   const balanceQueryHint = balanceClickable && channel.type !== 57
   const keyQuota = channel.key_quota_summary
+  const shownQuota = (quota: number) =>
+    sensitiveVisible ? formatQuota(quota) : SENSITIVE_MASK
 
   return (
     <TooltipProvider>
@@ -630,16 +634,18 @@ export function BalanceCell({ channel }: { channel: Channel }) {
             <TooltipTrigger
               render={
                 <StatusBadge
-                  label={t('This month: {{used}} / {{limit}}', {
-                    used: sensitiveVisible
-                      ? formatQuota(keyQuota.used_quota)
-                      : SENSITIVE_MASK,
-                    limit: sensitiveVisible
-                      ? formatQuota(keyQuota.limit_quota)
-                      : SENSITIVE_MASK,
-                  })}
+                  label={
+                    keyQuota.limit_quota
+                      ? t('This month: {{used}} / {{limit}}', {
+                          used: shownQuota(keyQuota.used_quota),
+                          limit: shownQuota(keyQuota.limit_quota),
+                        })
+                      : t('This month: {{used}}', {
+                          used: shownQuota(keyQuota.used_quota),
+                        })
+                  }
                   variant={getKeyQuotaVariant(
-                    keyQuota.percent,
+                    keyQuota.limit_quota ? keyQuota.percent : null,
                     keyQuota.warn_percent,
                     keyQuota.stop_percent
                   )}
@@ -652,7 +658,10 @@ export function BalanceCell({ channel }: { channel: Channel }) {
             />
             <TooltipContent>
               {t('Next refresh: {{time}}', {
-                time: formatTimestampToDate(keyQuota.next_reset_at ?? 0),
+                time: formatServerTime(
+                  keyQuota.next_reset_at ?? 0,
+                  serverUtcOffset
+                ),
               })}
             </TooltipContent>
           </Tooltip>
@@ -711,6 +720,7 @@ export function useChannelsColumns(
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
+  const serverUtcOffset = useStatus().status?.server_utc_offset ?? 0
   const enableSelection = options.enableSelection ?? true
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // The column definitions only depend on the translation function, the active
@@ -1088,7 +1098,7 @@ export function useChannelsColumns(
           }
           const nextRefresh =
             status === CHANNEL_STATUS.QUOTA_PAUSED && keyQuota?.next_reset_at
-              ? formatTimestampToDate(keyQuota.next_reset_at)
+              ? formatServerTime(keyQuota.next_reset_at, serverUtcOffset)
               : ''
 
           // Auto-disabled or cooling down: show reason and time tooltip
@@ -1376,6 +1386,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible]
+    [enableSelection, t, locale, sensitiveVisible, serverUtcOffset]
   )
 }

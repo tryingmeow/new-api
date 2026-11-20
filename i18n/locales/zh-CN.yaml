@@ -90,6 +90,7 @@ channel.key_quota_warn_content: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{
 channel.key_quota_paused_subject: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{.Key}} 已冷却"
 channel.key_quota_paused_content: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{.Key}} 已用 {{.Used}} / {{.Limit}}，已冷却，下次刷新时自动恢复。"
 channel.key_quota_record_failed_content: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{.Key}} 用量记录失败，已冷却。"
+channel.key_quota_upstream_exhausted_content: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{.Key}} 上游额度已用尽，已冷却，下次刷新时自动恢复。"
 channel.key_quota_resumed_subject: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{.Key}} 已恢复"
 channel.key_quota_resumed_content: "通道「{{.Name}}」（#{{.Id}}）的密钥 {{.Key}} 已在刷新后恢复使用。"
 channel.test_completed_subject: "通道测试完成"

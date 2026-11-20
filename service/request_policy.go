@@ -124,8 +124,9 @@ func RelayErrorSource(err *types.NewAPIError) string {
 }
 
 // RecordPolicyFailure appends the failed attempt and the retry decision made
-// for it. The health entry mirrors the check in ProcessChannelError, which
-// performs the actual disable.
+// for it. The health entry mirrors the checks in ProcessChannelError, which
+// performs the actual disable, or the cooling of a key whose upstream quota
+// ran out.
 func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, decision PolicyDecision) {
 	if c == nil || err == nil {
 		return
@@ -138,7 +139,7 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	}
 	state.AddEvent(event)
 	event.Decision, event.Health = decision, "unchanged"
-	if c.GetBool("auto_ban") && ShouldDisableChannel(err) {
+	if upstreamExhaustedQuotaChannel(channelID, err) != nil || c.GetBool("auto_ban") && ShouldDisableChannel(err) {
 		event.Health = "channel_disable_requested"
 		if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {
 			event.Health = "key_disable_requested"
