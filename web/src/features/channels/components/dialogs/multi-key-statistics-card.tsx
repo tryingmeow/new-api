@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
-
 type StatisticsCardProps = {
   label: string
   count: number
@@ -25,17 +23,14 @@ type StatisticsCardProps = {
 }
 
 export function StatisticsCard({ label, count, total }: StatisticsCardProps) {
-  const { t } = useTranslation()
   return (
-    <div className='rounded-md border p-3'>
-      <div className='text-muted-foreground mb-1 text-xs font-medium'>
+    <div className='rounded-lg border bg-muted/20 px-3 py-2'>
+      <div className='text-muted-foreground text-[11px] font-medium uppercase tracking-wide'>
         {label}
       </div>
-      <div className='flex items-baseline gap-2'>
-        <span className='text-foreground text-2xl font-semibold'>{count}</span>
-        <span className='text-muted-foreground text-sm'>
-          {t('of')} {total}
-        </span>
+      <div className='flex items-baseline gap-1'>
+        <span className='text-foreground text-xl font-semibold'>{count}</span>
+        <span className='text-muted-foreground text-xs'>/{total}</span>
       </div>
     </div>
   )

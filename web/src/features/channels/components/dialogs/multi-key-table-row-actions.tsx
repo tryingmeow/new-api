@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
+import { Edit3, Play, Power, RotateCcw, Trash2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
@@ -46,61 +47,71 @@ export function MultiKeyTableRowActions({
   const isCooling = status === MULTI_KEY_STATUS.QUOTA_PAUSED
 
   return (
-    <div className='flex justify-end gap-2'>
+    <div className='flex justify-end gap-1'>
       {isEnabled && (
         <Button
           variant='outline'
           size='sm'
+          className='h-8 w-8 p-0'
+          title={t('Disable')}
           onClick={() => onAction({ type: 'disable', keyIndex })}
         >
-          {t('Disable')}
+          <Power className='h-4 w-4' />
         </Button>
       )}
       {isCooling && (
         <Button
           variant='outline'
           size='sm'
+          className='h-8 w-8 p-0'
+          title={t('Resume now')}
           onClick={() => onAction({ type: 'resume', keyIndex })}
         >
-          {t('Resume now')}
+          <Play className='h-4 w-4' />
         </Button>
       )}
       {!isEnabled && !isCooling && (
         <Button
           variant='outline'
           size='sm'
+          className='h-8 w-8 p-0'
+          title={t('Enable')}
           onClick={() => onAction({ type: 'enable', keyIndex })}
         >
-          {t('Enable')}
+          <Power className='h-4 w-4' />
         </Button>
       )}
       {capped && (
         <Button
           variant='outline'
           size='sm'
+          className='h-8 w-8 p-0'
+          title={t('Clear usage')}
           onClick={() => onAction({ type: 'reset-usage', keyIndex })}
         >
-          {t('Clear usage')}
+          <RotateCcw className='h-4 w-4' />
         </Button>
       )}
       {onEdit && (
-        <Button variant='outline' size='sm' onClick={onEdit}>
-          {t('Edit')}
+        <Button variant='outline' size='sm' className='h-8 w-8 p-0' title={t('Edit')} onClick={onEdit}>
+          <Edit3 className='h-4 w-4' />
         </Button>
       )}
       <Button
         variant='destructive'
         size='sm'
+        className='h-8 w-8 p-0'
+        aria-label={t('Delete')}
         onClick={() => {
           if (!canDelete) return
           onAction({ type: 'delete', keyIndex })
         }}
         disabled={!canDelete}
         title={
-          canDelete ? undefined : t('No permission to perform this action')
+          canDelete ? t('Delete') : t('No permission to perform this action')
         }
       >
-        {t('Delete')}
+        <Trash2 className='h-4 w-4' />
       </Button>
     </div>
   )

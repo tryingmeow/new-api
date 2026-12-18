@@ -344,9 +344,6 @@ export function MultiKeyManageDialog({
             )}
           </>
         }
-        description={t(
-          'Manage multi-key status and configuration for this channel'
-        )}
         // Key balances and the usage cap add columns, which need the wider dialog.
         contentClassName={cn(
           'flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-5xl flex-col',
@@ -363,7 +360,7 @@ export function MultiKeyManageDialog({
           {/* Statistics */}
           <div
             className={cn(
-              'grid shrink-0 gap-3',
+              'grid shrink-0 gap-2',
               showCooling ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
             )}
           >
@@ -394,7 +391,7 @@ export function MultiKeyManageDialog({
           <Separator className='shrink-0' />
 
           {/* Toolbar */}
-          <div className='flex shrink-0 items-center justify-between'>
+          <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
             <Select
               items={MULTI_KEY_FILTER_OPTIONS.map((option) => ({
                 value: option.value,
@@ -403,7 +400,7 @@ export function MultiKeyManageDialog({
               value={statusFilter === null ? 'all' : statusFilter.toString()}
               onValueChange={(v) => v !== null && handleStatusFilterChange(v)}
             >
-              <SelectTrigger className='w-40'>
+              <SelectTrigger className='h-9 w-36'>
                 <SelectValue placeholder={t('All Status')} />
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
@@ -421,6 +418,7 @@ export function MultiKeyManageDialog({
               <Button
                 variant='outline'
                 size='sm'
+                title={t('Refresh')}
                 onClick={() => loadKeyStatus()}
                 disabled={isLoading}
               >
@@ -431,10 +429,11 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='default'
                   size='sm'
+                  title={t('Enable All')}
                   onClick={() => openConfirm({ type: 'enable-all' })}
                 >
-                  <Power className='mr-2 h-4 w-4' />
-                  {t('Enable All')}
+                  <Power className='h-4 w-4' />
+                  <span className='sr-only'>{t('Enable All')}</span>
                 </Button>
               )}
 
@@ -442,10 +441,11 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='default'
                   size='sm'
+                  title={t('Resume all cooling')}
                   onClick={() => openConfirm({ type: 'resume-all' })}
                 >
-                  <Play className='mr-2 h-4 w-4' />
-                  {t('Resume all cooling')}
+                  <Play className='h-4 w-4' />
+                  <span className='sr-only'>{t('Resume all cooling')}</span>
                 </Button>
               )}
 
@@ -453,10 +453,11 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='destructive'
                   size='sm'
+                  title={t('Disable All')}
                   onClick={() => openConfirm({ type: 'disable-all' })}
                 >
-                  <PowerOff className='mr-2 h-4 w-4' />
-                  {t('Disable All')}
+                  <PowerOff className='h-4 w-4' />
+                  <span className='sr-only'>{t('Disable All')}</span>
                 </Button>
               )}
 
@@ -471,12 +472,12 @@ export function MultiKeyManageDialog({
                   disabled={!canEditSensitive}
                   title={
                     canEditSensitive
-                      ? undefined
+                      ? t('Delete Auto-Disabled')
                       : t('No permission to perform this action')
                   }
                 >
-                  <Trash2 className='mr-2 h-4 w-4' />
-                  {t('Delete Auto-Disabled')}
+                  <Trash2 className='h-4 w-4' />
+                  <span className='sr-only'>{t('Delete Auto-Disabled')}</span>
                 </Button>
               )}
             </div>
