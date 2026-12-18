@@ -202,6 +202,7 @@ func sanitizeAuditRequest(body []byte, truncated bool) (interface{}, string) {
 		return "[audit body omitted: incomplete or invalid JSON]", ""
 	}
 	value = redactAuditSecrets(value)
+	value = compressAuditImages(value)
 	modelName := ""
 	if object, ok := value.(map[string]interface{}); ok {
 		if model, ok := object["model"].(string); ok {
