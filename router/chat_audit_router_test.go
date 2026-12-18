@@ -25,7 +25,7 @@ import (
 // middleware.isChatAuditPath lists, and none for a non-chat relay path.
 func TestChatAuditRecordsEveryChatPathThroughRelayRouting(t *testing.T) {
 	setupRelayRouterTestDB(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}))
 	require.NoError(t, i18n.Init())
 
 	auditDir := t.TempDir()
@@ -37,6 +37,12 @@ func TestChatAuditRecordsEveryChatPathThroughRelayRouting(t *testing.T) {
 	require.NoError(t, model.DB.Create(&user).Error)
 	token := model.Token{UserId: user.Id, Key: "auditroutertestkey", Name: "audit-router", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
 	require.NoError(t, model.DB.Create(&token).Error)
+
+	// Disabled abilities keep the models configured without a usable channel, so
+	// selection ends with 503 rather than the 404 of an unconfigured model.
+	for _, modelName := range []string{"gpt-audit", "gemini-audit", "text-embedding-audit"} {
+		require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: 1, Enabled: false}).Error)
+	}
 
 	// Same registration order as SetRouter for every route that serves chat traffic.
 	engine := gin.New()
@@ -66,7 +72,7 @@ func TestChatAuditRecordsEveryChatPathThroughRelayRouting(t *testing.T) {
 		request.Header.Set("Authorization", "Bearer sk-"+token.Key)
 		recorder := httptest.NewRecorder()
 		engine.ServeHTTP(recorder, request)
-		// No channel is configured, so every request ends at channel selection;
+		// No channel is enabled, so every request ends at channel selection;
 		// a 401 or 404 would mean it never reached the authenticated relay chain.
 		require.NotContains(t, []int{http.StatusUnauthorized, http.StatusNotFound}, recorder.Code, "%s: %s", test.path, recorder.Body.String())
 		if test.audited {
