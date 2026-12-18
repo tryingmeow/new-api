@@ -1,5 +1,18 @@
 # Development log
 
+## 2026-12-18 — Merge upstream rc.53 and deploy
+
+- Committed the uncommitted tree already live in production first: `29af9609c` (chat audit re-encodes large inline images as JPEG) and `bc14dc64d` (compact icon actions in the multi-key dialog). Then merged upstream `v1.0.0-rc.53` as `a5f0dc798`; the running build reports `v1.0.0-rc.53-31-ga5f0dc798`. No schema changes upstream (no new tables, columns or migrations outside tests).
+- `service/channel_select.go`: took upstream's auto-group walk (a group whose lookup fails no longer ends the walk; its error is returned only when no group yields a channel; a nil channel with no error now lets `SelectChannelForRequest` answer 404 for a model no eligible group configures, 503 otherwise) and re-applied the local retry bound on it unchanged in behavior: `priorityRetry` from the request context, a group given up once its candidate count is used, and the given-up group resumed when no other group serves the model. `model/channel_cache.go` keeps returning the candidate count around upstream's new `PickWeightedChannel`.
+- `router/chat_audit_router_test.go` seeds disabled abilities: with upstream's 404 for unconfigured models, its "no 404" guard would otherwise fail without meaning a route lost the audit hook.
+- Other conflicts were additive: `key_quota` next to upstream `plugin_routes` in `relaykit/dto/channel_settings.go` and the web channel form; an import union in `controller/misc.go`.
+- Verified before deploy: `go build`, `go vet ./...`, `go test ./...` (all packages), `GOWORK=off go build ./...` in `relaykit`, `tokenkit`, `pluginkit`; frontend `bun check -b` and the full vitest suite (245 files, 2997 tests) under `oven/bun:1.4.4`.
+- Backups in `/tmp/newapi-backups/`: `one-api-20261218-pre-rc53-final.db.gz` (online `.backup`, taken right before restart, `integrity_check` ok), `options-20261218-pre-rc53.json` (whole options table), `/api/pricing` anonymous and as the test user. Admin login needs a second factor, so the admin view of `/api/pricing` was not captured.
+- Rollback points: branch `pre-upstream-sync-20261218` and image `local/new-api:rollback-20261218` (the previous `-dirty` build).
+- Verified after deploy: healthy, migration clean, `journal_mode=wal`; channels, abilities, users and tokens counts and every channel status unchanged; options table byte-identical; `/api/pricing` same 232 models with identical ratios (only `enable_groups` order differs); chat completion, streaming and Claude-native `/v1/messages` returned 200 through an auto-group token (routed to `official`) and a chat token; an unknown model now returns 404; chat audit recorded each request.
+- The build plus backups pushed the root disk to 94%, one point below NewAPI's 95% request guard; `make disk-clean` brought it to 88% before the restart.
+- Not pushed.
+
 ## 2026-11-20 — Per-key amount caps with per-key refresh day for multi-key channels
 
 - Channel `settings.key_quota` caps each key of a channel: every key gets an optional name, refresh day and amount (`channel_info.key_meta`, keyed by key fingerprint). Usage is tracked per key and period in `channel_key_usages`. When a key reaches its stop line, it cools to status 4. The per-minute resumer brings it back at the key's own next refresh.
